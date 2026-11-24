@@ -36,11 +36,12 @@ type State struct {
 
 var defaultState = State{Pin: "fire", Speed: 1, Brightness: 50, Color: "#ff7a18"}
 
-// Live is what every panel draws from: the config file as last read, and
-// Home Assistant if it is set up.
+// Live is what every panel draws from: the config file as last read,
+// Home Assistant if it is set up, and the journey planner.
 type Live struct {
-	Config *config.Config
-	Hass   apps.Sources
+	Config  *config.Config
+	Hass    apps.Sources
+	Transit apps.Planner
 }
 
 // Config is what is remembered about a panel between runs.
@@ -345,7 +346,7 @@ func (d *Device) run() {
 			colour, _ := apps.ParseColour(cfg.State.Color)
 			info := show.Draw(director.Input{
 				Now: now, Dt: dt * cfg.State.Speed,
-				Config: live.Config, Hass: live.Hass,
+				Config: live.Config, Hass: live.Hass, Transit: live.Transit,
 				Dir: d.dir, Panel: d.id, Pin: cfg.State.Pin, Accent: colour,
 			}, frame)
 			brightness = cfg.State.Brightness

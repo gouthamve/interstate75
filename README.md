@@ -31,11 +31,13 @@ screens:
   fire:    {app: fire, speed: 0.8}
   family:  {app: pics, hold: 10s}
   playing: {app: nowplaying, entity: media_player.living_room}
-  trams:   {app: departures, entity: sensor.my_stop_departures, calendar: calendar.personal, urgent: overlay}
+  trams:   {app: departures, entity: sensor.my_stop_departures}
+  trip:    {app: journey, calendar: calendar.personal, from: "Alexanderplatz 1, Berlin", urgent: overlay}
 
 rotations:
   morning:
     - {screen: clock, for: 30s}
+    - {screen: trams, for: 20s}
     - {screen: family, for: 1m}
     - {screen: playing, for: 30s}
   evening:
@@ -48,7 +50,7 @@ panels:
     schedule:
       - {at: "07:00-09:30", days: mon-fri, show: morning}
       - {at: "23:00-07:00", show: off, brightness: 10}
-    watch: [trams]
+    watch: [trip]
 ```
 
 **Screens** are an app with its settings, under a name of your choosing. Every screen also accepts `speed` (a multiplier), `urgent` (`takeover` or `overlay`: how it appears when it is urgent) and `eager: true` (treat it as urgent whenever it has anything to show). A screen named `off` always exists.
@@ -61,7 +63,8 @@ panels:
 | `gif` | An uploaded GIF or image | |
 | `pics` | Uploaded photos in turn | `hold` (time on each, default `5s`) |
 | `nowplaying` | Album art, title and artist while a media player is playing; nothing otherwise | `entity` (required), `text: false` to show the art alone |
-| `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (required: a departures sensor, or a list of them), `within` (how far ahead to look, default `1h`), `calendar` (show only in the run up to an event that has a location, and be urgent then), `before` (how long ahead of the event that starts, default `1h`) |
+| `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (required: a departures sensor, or a list of them), `within` (how far ahead to look, default `1h`) |
+| `journey` | How to get to the next calendar event that has a location by public transport: the line to take and the minutes left to set off, for the last connections that arrive in time. Nothing until it is nearly time; urgent from then until the event starts | `calendar` (required), `from` (required: the address or stop journeys start from), `before` (how long ahead of the last connection it appears, default `30m`), `early` (how long before the start to be there, default `5m`) |
 | `bench` | Noise, for measuring the link | |
 
 Screens without a `color` use the one picked on the control page. Uploads belong to a screen and are kept in `data/screens/<name>/`, so two `pics` screens are two albums.
@@ -78,7 +81,9 @@ What a panel shows is decided in this order:
 4. The first matching `schedule` entry.
 5. `default`.
 
-So `trams` above never appears in a rotation, because it is only watched, and stays out of the way until an hour before a calendar event that has a location. From then until the event starts it puts the next departures along the bottom of whatever is showing. Without a `calendar` it is never urgent of its own accord: give it `eager: true`, and list it in the `watch` of a schedule entry to limit it to part of the day. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to the panel's `watch`.
+So `trip` above never appears in a rotation, because it is only watched, and stays out of the way until half an hour before the last connection that gets you to the next event in time. From then until the event starts it puts the line to take along the bottom of whatever is showing, with the minutes left to set off for that connection and the ones before it. Once none arrives in time it shows the next ones anyway, in red. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to `watch`. A schedule entry's `watch` limits a screen like that to part of the day.
+
+`journey` asks the public [VBB API](https://v6.vbb.transport.rest) for routes in Berlin and Brandenburg, so the `from` address and the locations of your coming events are sent there. Both are looked up as you would type them into the journey planner, which takes its best guess rather than refusing: the server log says what each was taken to be. Events without a location, and all-day ones, are ignored. The minutes count down to leaving `from`, the walk to the stop included.
 
 `departures` reads the sensors of the [Berlin transport integration](https://github.com/vas3k/home-assistant-berlin-transport), one for each stop; pick the lines and directions there. It counts the minutes itself, and leaves out departures that are cancelled or closer than the stop's walking time.
 
@@ -147,7 +152,7 @@ The server never queues frames for a slow board. At most two are in flight; anyt
 
 Add a type in `server/apps/` with `Step(dt, frame)`, which draws the whole `canvas.Frame` (one `0x00RRGGBB` word per pixel, plus `Fill`, `Rect`, `Text`, `Small` for the 5x7 font and `canvas.Cover` for images), and a function that makes one from an `Env` and a settings struct. The struct's `yaml` fields are the app's settings in the config file; keys it does not have are reported as mistakes, and so is anything its optional `Check() error` method rejects. Add one line to `All` in `server/apps/apps.go`. `server/apps/clock.go` is a short example.
 
-An app that is not always worth showing also implements `Status()`, returning `Hidden`, `Normal` or `Urgent`; `server/apps/nowplaying.go` and `departures.go` do. It is called every frame whether or not the app is on the panel, so it must only look at what is already known: `Env.Hass` answers at once from the server's copy of Home Assistant's state. When `Env.Overlay` is set the app is being drawn over another screen and should add only its banner (`Banner` draws one).
+An app that is not always worth showing also implements `Status()`, returning `Hidden`, `Normal` or `Urgent`; `server/apps/nowplaying.go` and `journey.go` do. It is called every frame whether or not the app is on the panel, so it must only look at what is already known: `Env.Hass` answers at once from the server's copy of Home Assistant's state. When `Env.Overlay` is set the app is being drawn over another screen and should add only its banner (`Banner` draws one).
 
 ## API
 
@@ -187,6 +192,7 @@ for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/a
 | `server/director/` | What each panel shows from moment to moment |
 | `server/apps/` | The apps, plus GIF and photo storage |
 | `server/hass/` | The server's copy of Home Assistant's state, pictures and calendars |
+| `server/transit/` | Journeys from the VBB API, remembered between frames |
 | `server/canvas/` | What apps draw on |
 | `server/web/` | Control page and API |
 | `hardware/` | Printable stands and panel connectors |

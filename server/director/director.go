@@ -14,14 +14,15 @@ import (
 
 // Input is everything a frame depends on.
 type Input struct {
-	Now    time.Time
-	Dt     float64 // seconds since the last frame, scaled by the panel's speed
-	Config *config.Config
-	Hass   apps.Sources // nil without Home Assistant
-	Dir    string       // the data directory
-	Panel  string       // the panel's id
-	Pin    string       // screen or rotation chosen on the control page; "" follows the schedule
-	Accent uint32       // colour chosen on the control page
+	Now     time.Time
+	Dt      float64 // seconds since the last frame, scaled by the panel's speed
+	Config  *config.Config
+	Hass    apps.Sources // nil without Home Assistant
+	Transit apps.Planner // nil without a journey planner
+	Dir     string       // the data directory
+	Panel   string       // the panel's id
+	Pin     string       // screen or rotation chosen on the control page; "" follows the schedule
+	Accent  uint32       // colour chosen on the control page
 }
 
 // Info says what was drawn and why.
@@ -85,6 +86,7 @@ func (d *Director) instance(in Input, s *config.Screen, overlay bool) apps.App {
 		Overlay: overlay,
 		Accent:  &d.accent,
 		Hass:    d.hass,
+		Transit: in.Transit,
 		Now:     func() time.Time { return d.now },
 	})
 	d.live[name] = &instance{app, s.Key}

@@ -55,7 +55,15 @@ type Env struct {
 	Overlay bool    // drawn over another screen rather than alone
 	Accent  *uint32 // the colour picked for the panel on the control page
 	Hass    Sources
+	Transit Planner          // nil means there is none
 	Now     func() time.Time // nil means time.Now
+}
+
+func (e Env) planner() Planner {
+	if e.Transit != nil {
+		return e.Transit
+	}
+	return NoPlanner{}
 }
 
 func (e Env) now() time.Time {
@@ -141,6 +149,35 @@ func (NoSources) Entity(string) (Entity, bool) { return Entity{}, false }
 func (NoSources) Image(string) image.Image     { return nil }
 func (NoSources) Events(string) []Event        { return nil }
 
+// Ride is one tram, train or bus of a journey.
+type Ride struct {
+	Line, Direction string
+	From            string // the stop it is boarded at
+	Depart          time.Time
+	Colour, Text    uint32 // the line's colours
+}
+
+// Journey is a way of getting somewhere by public transport.
+type Journey struct {
+	Leave  time.Time // when to set off, the walk to the first stop included
+	Arrive time.Time
+	Rides  []Ride // none when it is all on foot
+}
+
+// Planner finds public transport journeys. Like Sources it answers at
+// once with what it knows, which is nothing the first time it is asked.
+type Planner interface {
+	// Journeys lists ways from one place to another, soonest first: the
+	// last few that arrive by the given time, or once it is too late for
+	// those, the next few. Places are addresses or names of stops.
+	Journeys(from, to string, by time.Time) []Journey
+}
+
+// NoPlanner is what apps get when there is no journey planner.
+type NoPlanner struct{}
+
+func (NoPlanner) Journeys(string, string, time.Time) []Journey { return nil }
+
 // Entry is one kind of app.
 type Entry struct {
 	Name  string
@@ -199,6 +236,7 @@ var All = []Entry{
 	entry("clock", "Clock", newClock),
 	entry("nowplaying", "Now playing", newNowPlaying),
 	entry("departures", "Departures", newDepartures),
+	entry("journey", "Journey", newJourney),
 	entry("bench", "Benchmark", func(Env, none) App { return bench{} }),
 	entry("off", "Off", func(Env, none) App { return off{} }),
 }

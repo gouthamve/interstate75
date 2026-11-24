@@ -31,6 +31,7 @@ func lit(f *canvas.Frame) int {
 var required = map[string]string{
 	"nowplaying": "entity: media_player.hifi",
 	"departures": "entity: sensor.stop",
+	"journey":    "calendar: calendar.home\nfrom: Home Street 1",
 }
 
 // build makes the named app with as few settings as it accepts, in a house
@@ -43,6 +44,12 @@ func build(t *testing.T, name string, env Env) App {
 	}
 	if env.Hass == nil {
 		env.Hass = newHouse()
+	}
+	if env.Transit == nil {
+		env.Transit = timetable{}
+	}
+	if env.Now == nil {
+		env.Now = func() time.Time { return testNow }
 	}
 	return make(env)
 }
@@ -355,7 +362,7 @@ func TestDepartures(t *testing.T) {
 
 	var got []string
 	for _, dep := range app.coming() {
-		got = append(got, dep.line+" "+app.minutes(dep))
+		got = append(got, dep.line+" "+dep.mins)
 	}
 	if want := "M10 3, S7 8, M10 12, S7 28"; strings.Join(got, ", ") != want {
 		t.Errorf("coming: %s, want %s", strings.Join(got, ", "), want)
@@ -414,33 +421,6 @@ func TestDepartures(t *testing.T) {
 		t.Error("showing departures of a sensor that is not there")
 	}
 
-	// Following a calendar, it is urgent in the hour before an event that
-	// has an address (the dentist, 40 minutes off) and hidden otherwise.
-	h.entities["sensor.stop"] = stop(leaving("M10", "Hbf", "#D82020", 9*time.Minute), leaving("M10", "Hbf", "#D82020", 49*time.Minute))
-	dated := func(settings string) App {
-		t.Helper()
-		make, err := Parse("departures", []byte("entity: sensor.stop\ncalendar: calendar.home\n"+settings))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return make(env)
-	}
-	now = testNow
-	if got := StatusOf(dated("")); got != Urgent {
-		t.Errorf("40 minutes before the dentist: status %d", got)
-	}
-	if got := StatusOf(dated("before: 30m")); got != Hidden {
-		t.Errorf("40 minutes before the dentist, told 30: status %d", got)
-	}
-	now = testNow.Add(41 * time.Minute) // started; dinner has no address
-	if got := StatusOf(dated("before: 12h")); got != Hidden {
-		t.Errorf("with only an event without an address ahead: status %d", got)
-	}
-	now = testNow
-	if _, err := Parse("departures", []byte("entity: sensor.stop\nbefore: 1h")); err == nil {
-		t.Error("before without a calendar was accepted")
-	}
-
 	// Several stops are merged in order of time.
 	h.entities["sensor.stop"] = stop(leaving("M10", "Hbf", "#D82020", 9*time.Minute))
 	h.entities["sensor.sbahn"] = stop(leaving("S7", "Potsdam", "#008D4F", 4*time.Minute))
@@ -453,5 +433,102 @@ func TestDepartures(t *testing.T) {
 	}
 	if _, err := Parse("departures", nil); err == nil {
 		t.Error("departures without a sensor was accepted")
+	}
+}
+
+// timetable is a stand-in for the journey planner: a U5 every ten minutes
+// that takes ten minutes door to door, and when those are too
+// late, a tram.
+type timetable struct{}
+
+func (timetable) Journeys(from, to string, by time.Time) []Journey {
+	var out []Journey
+	for _, in := range []time.Duration{2, 12, 22} {
+		leave := testNow.Add(in * time.Minute)
+		out = append(out, Journey{Leave: leave, Arrive: leave.Add(10 * time.Minute), Rides: []Ride{
+			{Line: "U5", Direction: "S+U Hauptbahnhof", Colour: 0x805233, Text: 0xFFFFFF},
+		}})
+	}
+	leave := testNow.Add(31 * time.Minute)
+	return append(out, Journey{Leave: leave, Arrive: leave.Add(10 * time.Minute), Rides: []Ride{
+		{Line: "M4", Direction: "Hackescher Markt", Colour: 0xD82020, Text: 0xFFFFFF},
+	}})
+}
+
+func TestJourney(t *testing.T) {
+	h := newHouse()
+	now := testNow
+	env := Env{W: 64, H: 64, Hass: h, Transit: timetable{}, Now: func() time.Time { return now }}
+	app := build(t, "journey", env).(*journey)
+
+	// The dentist (the first event with an address) is in 40 minutes, to
+	// be there by 35: the U5s leaving in 12 and 22 make it, as did the
+	// one in 2. The last is under half an hour off, so it is time.
+	list := func(a *journey) string {
+		_, deps, _ := a.options()
+		var got []string
+		for _, d := range deps {
+			got = append(got, d.line+" "+d.mins)
+		}
+		return strings.Join(got, ", ")
+	}
+	if got := list(app); got != "U5 2, U5 12, U5 22" || StatusOf(app) != Urgent {
+		t.Errorf("at first: %s, status %d", got, StatusOf(app))
+	}
+	f := canvas.New(64, 64)
+	app.Step(0.05, f)
+	snapshot(t, "journey", f)
+	if lit(f) == 0 {
+		t.Error("nothing drawn")
+	}
+	env.Overlay = true
+	f.Fill(0x0000FF)
+	build(t, "journey", env).Step(0.05, f)
+	snapshot(t, "journey-overlay", f)
+	if f.Pix[0] != 0x0000FF || f.Pix[63*64] == 0x0000FF {
+		t.Error("the overlay is not a strip along the bottom")
+	}
+	env.Overlay = false
+
+	// Told to appear later, it waits.
+	make := func(settings string) *journey {
+		t.Helper()
+		make, err := Parse("journey", []byte(required["journey"]+"\n"+settings))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return make(env).(*journey)
+	}
+	if late := make("before: 20m"); StatusOf(late) != Hidden {
+		t.Error("shown 22 minutes before the last connection, told 20")
+	}
+	now = testNow.Add(3 * time.Minute)
+	if late := make("before: 20m"); StatusOf(late) != Urgent {
+		t.Error("not shown 19 minutes before the last connection, told 20")
+	}
+	// With no need to be early the U5 in 22 is the last, and the one in
+	// 2 has gone.
+	if got := list(make("early: 0s")); got != "U5 9, U5 19" {
+		t.Errorf("3 minutes on: %s", got)
+	}
+
+	// Once nothing arrives in time, the next one is shown in red.
+	now = testNow.Add(25 * time.Minute)
+	_, deps, due := app.options()
+	if len(deps) != 1 || deps[0].line != "M4" || deps[0].mins != "6" || deps[0].ink != lateRed || !due {
+		t.Errorf("too late: %+v, due %v", deps, due)
+	}
+
+	// After it starts the next event is dinner, which has no address.
+	now = testNow.Add(41 * time.Minute)
+	if StatusOf(app) != Hidden {
+		t.Error("still showing after the event started")
+	}
+	app.Step(0.05, f)
+
+	for _, bad := range []string{"calendar: calendar.home", "from: Home Street 1", required["journey"] + "\nbefore: -1m"} {
+		if _, err := Parse("journey", []byte(bad)); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
 	}
 }

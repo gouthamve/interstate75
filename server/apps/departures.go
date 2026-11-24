@@ -19,12 +19,6 @@ type departuresSettings struct {
 	Entity sensors `yaml:"entity"`
 	// Within leaves out departures further off than this. 1h if left out.
 	Within time.Duration `yaml:"within"`
-	// Calendar is a Home Assistant calendar. When given, there is only
-	// something to show in the run up to an event that has an address,
-	// and then it is urgent.
-	Calendar string `yaml:"calendar"`
-	// Before is how long ahead of such an event that starts. 1h if left out.
-	Before time.Duration `yaml:"before"`
 }
 
 // sensors is one entity id or a list of them.
@@ -47,56 +41,49 @@ func (s departuresSettings) Check() error {
 			return errors.New("entity has an empty name in it")
 		}
 	}
-	if s.Within < 0 || s.Before < 0 {
-		return errors.New("within and before cannot be negative")
-	}
-	if s.Before > 0 && s.Calendar == "" {
-		return errors.New("before needs a calendar")
+	if s.Within < 0 {
+		return errors.New("within cannot be negative")
 	}
 	return nil
 }
 
-// departures shows when the next trams and trains leave: a board of them
-// alone, or as an overlay a strip with each line's next times. It has
-// nothing to show when nothing is leaving, nor, when it follows a
-// calendar, when there is nowhere to be.
+// departures shows when the next trams and trains leave a stop: a board of
+// them alone, or as an overlay a strip with each line's next times. It has
+// nothing to show when nothing is leaving.
 type departures struct {
-	env Env
-	s   departuresSettings
+	env    Env
+	ids    []string
+	within time.Duration
 }
 
 func newDepartures(env Env, s departuresSettings) App {
 	if s.Within == 0 {
 		s.Within = time.Hour
 	}
-	if s.Before == 0 {
-		s.Before = time.Hour
-	}
-	return &departures{env, s}
+	return &departures{env, s.Entity, s.Within}
 }
 
-// due reports whether an event with an address starts within Before.
-func (d *departures) due() bool {
-	now := d.env.now()
-	for _, e := range d.env.Hass.Events(d.s.Calendar) {
-		if !e.AllDay && strings.TrimSpace(e.Location) != "" && e.Start.After(now) && !e.Start.After(now.Add(d.s.Before)) {
-			return true
-		}
-	}
-	return false
-}
-
+// departure is a line on a board: a tram or train and how long is left.
 type departure struct {
 	line, direction string
-	at              time.Time
 	badge, text     uint32 // the line's colours
+	mins            string // minutes left, as a station board counts them
+	ink             uint32 // the colour mins is written in
+}
+
+func minutesUntil(at, now time.Time) string {
+	return strconv.Itoa(int(at.Sub(now) / time.Minute))
 }
 
 // coming lists the departures that can still be caught, soonest first.
 func (d *departures) coming() []departure {
 	now := d.env.now()
-	var out []departure
-	for _, id := range d.s.Entity {
+	type timed struct {
+		departure
+		at time.Time
+	}
+	var found []timed
+	for _, id := range d.ids {
 		sensor, _ := d.env.Hass.Entity(id)
 		list, _ := sensor.Attrs["departures"].([]any)
 		for _, item := range list {
@@ -111,10 +98,10 @@ func (d *departures) coming() []departure {
 			// still lists what has left, or is too close to walk to.
 			walk, _ := m["walking_time"].(float64)
 			wait := at.Sub(now)
-			if wait < time.Duration(max(walk, 0)*float64(time.Minute)) || wait > d.s.Within {
+			if wait < time.Duration(max(walk, 0)*float64(time.Minute)) || wait > d.within {
 				continue
 			}
-			dep := departure{line: line, at: at, badge: canvas.RGB(90, 90, 90), text: 0xFFFFFF}
+			dep := departure{line: line, badge: canvas.RGB(90, 90, 90), text: 0xFFFFFF, mins: minutesUntil(at, now), ink: 0xFFFFFF}
 			dep.direction, _ = m["direction"].(string)
 			if s, _ := m["color"].(string); s != "" {
 				if c, err := ParseColour(s); err == nil {
@@ -126,28 +113,36 @@ func (d *departures) coming() []departure {
 					dep.text = c
 				}
 			}
-			out = append(out, dep)
+			found = append(found, timed{dep, at})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].at.Before(out[j].at) })
+	sort.SliceStable(found, func(i, j int) bool { return found[i].at.Before(found[j].at) })
+	out := make([]departure, len(found))
+	for i, f := range found {
+		out[i] = f.departure
+	}
 	return out
 }
 
 func (d *departures) Status() Status {
-	switch {
-	case len(d.coming()) == 0:
+	if len(d.coming()) == 0 {
 		return Hidden
-	case d.s.Calendar == "":
-		return Normal
-	case d.due():
-		return Urgent
 	}
-	return Hidden
+	return Normal
 }
 
-// minutes is how long until dep leaves, as a station board counts it.
-func (d *departures) minutes(dep departure) string {
-	return strconv.Itoa(int(dep.at.Sub(d.env.now()) / time.Minute))
+func (d *departures) Step(_ float64, f *canvas.Frame) {
+	coming := d.coming()
+	if d.env.Overlay {
+		timesBanner(f, coming)
+		return
+	}
+	f.Fill(0)
+	if len(coming) == 0 {
+		paragraph(f, 0, f.H, "NO DEPARTURES", canvas.RGB(110, 110, 110))
+		return
+	}
+	board(f, 0, coming)
 }
 
 const badgeH = canvas.SmallH + 1
@@ -161,6 +156,37 @@ func badge(f *canvas.Frame, x, y int, dep departure) int {
 		f.Small(x+1, y+1, dep.line, dep.text, 1)
 	}
 	return w
+}
+
+// board lists departures one to a row in the frame below top, as many as
+// fit: the line, where it is going as far as there is room to say, and
+// the minutes left.
+func board(f *canvas.Frame, top int, deps []departure) {
+	const rowH = badgeH + 1
+	deps = deps[:min(len(deps), max(1, (f.H-top+1)/rowH))]
+	left := 0
+	for _, dep := range deps {
+		left = max(left, badge(nil, 0, 0, dep)+2)
+	}
+	y := top + max(0, (f.H-top-len(deps)*rowH+1)/2)
+	for _, dep := range deps {
+		badge(f, 0, y, dep)
+		right := f.W - canvas.SmallWidth(dep.mins, 1) + 1
+		f.Small(right, y+1, dep.mins, dep.ink, 1)
+		if room := (right - 2 - left) / canvas.SmallW; room >= 3 {
+			to := []rune(destination(dep.direction))
+			f.Small(left, y+1, string(to[:min(len(to), room)]), canvas.RGB(170, 170, 170), 1)
+		}
+		y += rowH
+	}
+}
+
+// destination shortens a direction to what tells it from the others.
+func destination(s string) string {
+	for _, prefix := range []string{"S+U ", "S ", "U "} {
+		s = strings.TrimPrefix(s, prefix)
+	}
+	return strings.TrimSuffix(s, " (Berlin)")
 }
 
 // service is a line with its next few times.
@@ -179,7 +205,7 @@ func strip(f *canvas.Frame, x, y int, services []service, n, times int) int {
 		x += badge(f, x, y, s.departure) + 2
 		for _, t := range s.times[:min(times, len(s.times))] {
 			if f != nil {
-				f.Small(x, y+1, t, 0xFFFFFF, 1)
+				f.Small(x, y+1, t, s.ink, 1)
 			}
 			x += canvas.SmallWidth(t, 1) + 2
 		}
@@ -188,51 +214,12 @@ func strip(f *canvas.Frame, x, y int, services []service, n, times int) int {
 	return x
 }
 
-func (d *departures) Step(_ float64, f *canvas.Frame) {
-	coming := d.coming()
-	if d.env.Overlay {
-		d.banner(f, coming)
-		return
-	}
-	f.Fill(0)
-	if len(coming) == 0 {
-		paragraph(f, 0, f.H, "NO DEPARTURES", canvas.RGB(110, 110, 110))
-		return
-	}
-	const rowH = badgeH + 1
-	coming = coming[:min(len(coming), max(1, (f.H+1)/rowH))]
-	left := 0
-	for _, dep := range coming {
-		left = max(left, badge(nil, 0, 0, dep)+2)
-	}
-	y := max(0, (f.H-len(coming)*rowH+1)/2)
-	for _, dep := range coming {
-		badge(f, 0, y, dep)
-		mins := d.minutes(dep)
-		right := f.W - canvas.SmallWidth(mins, 1) + 1
-		f.Small(right, y+1, mins, 0xFFFFFF, 1)
-		// Where it is going, as far as there is room to say.
-		if room := (right - 2 - left) / canvas.SmallW; room >= 3 {
-			to := []rune(destination(dep.direction))
-			f.Small(left, y+1, string(to[:min(len(to), room)]), canvas.RGB(170, 170, 170), 1)
-		}
-		y += rowH
-	}
-}
-
-// destination shortens a direction to what tells it from the others.
-func destination(s string) string {
-	for _, prefix := range []string{"S+U ", "S ", "U "} {
-		s = strings.TrimPrefix(s, prefix)
-	}
-	return strings.TrimSuffix(s, " (Berlin)")
-}
-
-// banner draws each line's next times along the bottom: two times a line
-// if they all fit, else one, else as many lines as do.
-func (d *departures) banner(f *canvas.Frame, coming []departure) {
+// timesBanner draws each line's next times in a strip along the bottom of
+// whatever is in f: two times a line if they all fit, else one, else as
+// many lines as do.
+func timesBanner(f *canvas.Frame, deps []departure) {
 	var services []service
-	for _, dep := range coming {
+	for _, dep := range deps {
 		i := 0
 		for i < len(services) && services[i].line != dep.line {
 			i++
@@ -240,7 +227,7 @@ func (d *departures) banner(f *canvas.Frame, coming []departure) {
 		if i == len(services) {
 			services = append(services, service{departure: dep})
 		}
-		services[i].times = append(services[i].times, d.minutes(dep))
+		services[i].times = append(services[i].times, dep.mins)
 	}
 	if len(services) == 0 {
 		return

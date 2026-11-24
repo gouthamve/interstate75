@@ -24,6 +24,7 @@ import (
 	"github.com/gouthamve/interstate75/server/config"
 	"github.com/gouthamve/interstate75/server/hass"
 	"github.com/gouthamve/interstate75/server/proto"
+	"github.com/gouthamve/interstate75/server/transit"
 )
 
 const (
@@ -69,6 +70,7 @@ type Manager struct {
 	configErr  string    // why the file as it is now is not in use
 	hass       *hass.Client
 	hassFor    config.HomeAssistant // what hass was connected with
+	transit    *transit.Planner
 
 	mu      sync.Mutex
 	devices map[string]*Device
@@ -84,7 +86,7 @@ type Manager struct {
 // drawing for them.
 func NewManager(o Options) (*Manager, error) {
 	dir, fps := o.Dir, o.FPS
-	m := &Manager{dir: dir, fps: fps, update: o.Update, configPath: o.Config, devices: map[string]*Device{}, updated: map[string]push{}}
+	m := &Manager{dir: dir, fps: fps, update: o.Update, configPath: o.Config, transit: transit.New(), devices: map[string]*Device{}, updated: map[string]push{}}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -185,7 +187,7 @@ func (m *Manager) use(cfg *config.Config) error {
 		}
 		m.hass, m.hassFor = client, want
 	}
-	live := &Live{Config: cfg}
+	live := &Live{Config: cfg, Transit: m.transit}
 	if m.hass != nil {
 		live.Hass = m.hass
 	}
