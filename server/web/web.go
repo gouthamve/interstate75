@@ -76,7 +76,7 @@ func (s server) shows(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, show{Name: name, Label: label, App: app})
 	}
-	reply(w, map[string]any{"shows": out, "error": problem})
+	reply(w, map[string]any{"shows": out, "error": problem, "homeassistant": s.m.HassProblem()})
 }
 
 // screen wraps a handler for the uploads of a screen that runs app; the

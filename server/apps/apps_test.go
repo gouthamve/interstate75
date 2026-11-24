@@ -2,10 +2,13 @@ package apps
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/gouthamve/interstate75/server/canvas"
@@ -22,14 +25,121 @@ func lit(f *canvas.Frame) int {
 	return n
 }
 
-// build makes the named app with no settings.
+// required holds settings for the apps that cannot do without any.
+var required = map[string]string{
+	"nowplaying": "entity: media_player.hifi",
+}
+
+// build makes the named app with as few settings as it accepts, in a house
+// where music is playing.
 func build(t *testing.T, name string, env Env) App {
 	t.Helper()
-	make, err := Parse(name, nil)
+	make, err := Parse(name, []byte(required[name]))
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
+	if env.Hass == nil {
+		env.Hass = newHouse()
+	}
 	return make(env)
+}
+
+// house is a stand-in for Home Assistant.
+type house struct {
+	entities map[string]Entity
+	images   map[string]image.Image
+	events   map[string][]Event
+}
+
+func (h *house) Entity(id string) (Entity, bool) { e, ok := h.entities[id]; return e, ok }
+func (h *house) Image(url string) image.Image    { return h.images[url] }
+func (h *house) Events(id string) []Event        { return h.events[id] }
+
+func newHouse() *house {
+	art := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			art.Set(x, y, color.RGBA{uint8(x * 4), uint8(y * 4), 160, 255})
+		}
+	}
+	return &house{
+		entities: map[string]Entity{"media_player.hifi": {State: "playing", Attrs: map[string]any{
+			"media_title": "Pyramid Song", "media_artist": "Radiohead", "entity_picture": "/art",
+		}}},
+		images: map[string]image.Image{"/art": art},
+		events: map[string][]Event{},
+	}
+}
+
+// snapshot saves a frame to $I75_SNAPSHOTS, if set, for looking at.
+func snapshot(t *testing.T, name string, f *canvas.Frame) {
+	dir := os.Getenv("I75_SNAPSHOTS")
+	if dir == "" {
+		return
+	}
+	const zoom = 4
+	img := image.NewRGBA(image.Rect(0, 0, f.W*zoom, f.H*zoom))
+	for i, c := range f.Pix {
+		for dy := range zoom {
+			for dx := range zoom {
+				img.Set(i%f.W*zoom+dx, i/f.W*zoom+dy, color.RGBA{uint8(c >> 16), uint8(c >> 8), uint8(c), 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".png"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNowPlaying(t *testing.T) {
+	h := newHouse()
+	for _, size := range [][2]int{{64, 64}, {128, 128}, {64, 32}} {
+		env := Env{W: size[0], H: size[1], Hass: h}
+		app, f := build(t, "nowplaying", env), canvas.New(env.W, env.H)
+		if StatusOf(app) != Normal {
+			t.Fatal("music is playing, but there is nothing to show")
+		}
+		app.Step(0.05, f)
+		snapshot(t, fmt.Sprintf("nowplaying-%dx%d", env.W, env.H), f)
+		if top := f.Pix[env.W-1]; top>>16 < 200 {
+			t.Errorf("%dx%d: top right is %06x, want the art's red corner", env.W, env.H, top)
+		}
+	}
+
+	// As an overlay it only adds a banner.
+	env := Env{W: 64, H: 64, Hass: h, Overlay: true}
+	f := canvas.New(64, 64)
+	f.Fill(0x00FF00)
+	build(t, "nowplaying", env).Step(0.05, f)
+	snapshot(t, "nowplaying-overlay", f)
+	if f.Pix[0] != 0x00FF00 || f.Pix[63*64] == 0x00FF00 {
+		t.Errorf("overlay: top %06x bottom %06x", f.Pix[0], f.Pix[63*64])
+	}
+
+	// No art: the title is shown alone. Paused or unknown: nothing to show.
+	playing := h.entities["media_player.hifi"]
+	h.entities["media_player.hifi"] = Entity{State: "playing", Attrs: map[string]any{"media_title": "Radio"}}
+	app, f := build(t, "nowplaying", Env{W: 64, H: 64, Hass: h}), canvas.New(64, 64)
+	app.Step(0.05, f)
+	if lit(f) == 0 || StatusOf(app) != Normal {
+		t.Error("nothing drawn for a track without art")
+	}
+	playing.State = "paused"
+	h.entities["media_player.hifi"] = playing
+	if StatusOf(app) != Hidden {
+		t.Error("paused music is still shown")
+	}
+	delete(h.entities, "media_player.hifi")
+	if StatusOf(app) != Hidden {
+		t.Error("a player that is not there is still shown")
+	}
+	if _, err := Parse("nowplaying", nil); err == nil {
+		t.Error("accepted without an entity")
+	}
 }
 
 func TestSettings(t *testing.T) {

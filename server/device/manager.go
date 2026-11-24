@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gouthamve/interstate75/server/config"
+	"github.com/gouthamve/interstate75/server/hass"
 	"github.com/gouthamve/interstate75/server/proto"
 )
 
@@ -66,6 +67,8 @@ type Manager struct {
 	configPath string
 	configSeen time.Time // the file's time when last read, usable or not
 	configErr  string    // why the file as it is now is not in use
+	hass       *hass.Client
+	hassFor    config.HomeAssistant // what hass was connected with
 
 	mu      sync.Mutex
 	devices map[string]*Device
@@ -95,7 +98,9 @@ func NewManager(o Options) (*Manager, error) {
 	if info, err := os.Stat(m.configPath); err == nil {
 		m.configSeen = info.ModTime()
 	}
-	m.live.Store(&Live{Config: cfg})
+	if err := m.use(cfg); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(m.path())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -150,13 +155,57 @@ func (m *Manager) loadConfig() {
 	if err != nil {
 		problem = err.Error()
 		log.Print("config not loaded: ", err)
+	} else if err = m.use(cfg); err != nil {
+		problem = err.Error()
+		log.Print("config not loaded: ", err)
 	} else {
-		m.live.Store(&Live{Config: cfg, Hass: m.live.Load().Hass})
 		log.Printf("config loaded from %s", m.configPath)
 	}
 	m.mu.Lock()
 	m.configSeen, m.configErr = info.ModTime(), problem
 	m.mu.Unlock()
+}
+
+// use makes cfg what the panels draw from, connecting to the Home
+// Assistant it names if that is not the one already connected.
+func (m *Manager) use(cfg *config.Config) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var want config.HomeAssistant
+	if cfg.HomeAssistant != nil {
+		want = *cfg.HomeAssistant
+	}
+	if want != m.hassFor {
+		var client *hass.Client
+		if want.URL != "" {
+			var err error
+			if client, err = hass.New(want.URL, want.Token); err != nil {
+				return fmt.Errorf("homeassistant: %w", err)
+			}
+		}
+		if m.hass != nil {
+			m.hass.Close()
+		}
+		m.hass, m.hassFor = client, want
+	}
+	live := &Live{Config: cfg}
+	if m.hass != nil {
+		live.Hass = m.hass
+	}
+	m.live.Store(live)
+	return nil
+}
+
+// HassProblem says why Home Assistant cannot be used right now; it is ""
+// when it can, and when the config file does not mention it.
+func (m *Manager) HassProblem() string {
+	m.mu.Lock()
+	client := m.hass
+	m.mu.Unlock()
+	if client == nil {
+		return ""
+	}
+	return client.Problem()
 }
 
 // Live returns the config in use and, when the file has since been changed

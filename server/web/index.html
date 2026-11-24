@@ -123,8 +123,8 @@
   main[data-empty] section:not(#panels) { display: none; }
   section[hidden] { display: none; }
   #showing { font-size: 13px; color: var(--muted); margin: 6px 0 0; text-align: center; }
-  #configError { border-color: #7a2c2c; color: #ff9a9a; font-size: 14px; overflow-wrap: anywhere; }
-  #configError h2 { color: #ff9a9a; }
+  .problem { border-color: #7a2c2c; color: #ff9a9a; font-size: 14px; overflow-wrap: anywhere; }
+  .problem h2 { color: #ff9a9a; }
   .upload select { flex: none; max-width: 40%; }
   .upload select[hidden] { display: none; }
 </style>
@@ -156,7 +156,13 @@
     <p id="link"></p>
   </section>
 
-  <section id="configError" hidden>
+  <section id="hassError" class="problem" hidden>
+    <h2>Home Assistant not connected</h2>
+    <span id="hassErrorText"></span>
+    <p class="note">Screens that depend on it are hidden until it is back.</p>
+  </section>
+
+  <section id="configError" class="problem" hidden>
     <h2>Config file not loaded</h2>
     <span id="configErrorText"></span>
     <p class="note">The panels are still using the last version that worked.</p>
@@ -445,6 +451,8 @@ async function loadShows() {
   } catch (e) { return; }
   $("configError").hidden = !body.error;
   $("configErrorText").textContent = body.error || "";
+  $("hassError").hidden = !body.homeassistant || body.homeassistant === "connecting";
+  $("hassErrorText").textContent = body.homeassistant || "";
   const seen = JSON.stringify(body.shows);
   if (seen === showsSeen) return;
   showsSeen = seen;
