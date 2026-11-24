@@ -3,6 +3,7 @@
 package device
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -19,7 +20,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gouthamve/interstate75/client"
 	"github.com/gouthamve/interstate75/server/proto"
 )
 
@@ -31,22 +31,40 @@ const (
 	// A board that reconnects with old code this soon after an update did
 	// not take it; sending it again would loop and wear its flash.
 	updateRetry = 5 * time.Minute
+
+	// A firmware image carries its version after this text.
+	versionMarker = "I75-FIRMWARE-VERSION="
 )
+
+// firmware is the image boards should be running.
+type firmware struct {
+	version string
+	image   []byte
+	modTime time.Time
+}
+
+type push struct {
+	version string
+	at      time.Time
+}
 
 type Manager struct {
 	dir    string
 	fps    int
-	update bool // push the embedded client to boards running something else
+	update bool // send the firmware to boards running something else
 
 	mu      sync.Mutex
 	devices map[string]*Device
-	updated map[string]time.Time // when each board was last sent the client
+	updated map[string]push // what each board was last sent, and when
 	saved   []byte
+
+	firmwarePath string
+	firmware     *firmware
 }
 
 // NewManager loads the known panels from dir and starts drawing for them.
 func NewManager(dir string, fps int, update bool) (*Manager, error) {
-	m := &Manager{dir: dir, fps: fps, update: update, devices: map[string]*Device{}, updated: map[string]time.Time{}}
+	m := &Manager{dir: dir, fps: fps, update: update, devices: map[string]*Device{}, updated: map[string]push{}}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -79,9 +97,65 @@ func NewManager(dir string, fps int, update bool) (*Manager, error) {
 			if err := m.Save(); err != nil {
 				log.Print("saving settings: ", err)
 			}
+			m.loadFirmware()
 		}
 	}()
 	return m, nil
+}
+
+// WatchFirmware makes the image at path the firmware that boards should
+// run. The file is read again whenever it changes, and boards running
+// something else are updated; it does not have to exist yet.
+func (m *Manager) WatchFirmware(path string) {
+	m.mu.Lock()
+	m.firmwarePath = path
+	m.mu.Unlock()
+	m.loadFirmware()
+}
+
+// loadFirmware picks up a new firmware file and has connected boards
+// reconnect to receive it.
+func (m *Manager) loadFirmware() {
+	m.mu.Lock()
+	path, current := m.firmwarePath, m.firmware
+	m.mu.Unlock()
+	if path == "" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil || (current != nil && info.ModTime().Equal(current.modTime)) {
+		return
+	}
+	image, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	version, err := firmwareVersion(image)
+	if err != nil {
+		log.Printf("%s: %v", path, err)
+		return
+	}
+	m.mu.Lock()
+	m.firmware = &firmware{version: version, image: image, modTime: info.ModTime()}
+	m.mu.Unlock()
+	if current != nil && current.version == version {
+		return
+	}
+	log.Printf("firmware %s loaded from %s", version, path)
+	if m.update {
+		for _, d := range m.List() {
+			d.kickIfStale(version)
+		}
+	}
+}
+
+func firmwareVersion(image []byte) (string, error) {
+	_, rest, found := bytes.Cut(image, []byte(versionMarker))
+	version, _, ended := bytes.Cut(rest, []byte{0})
+	if !found || !ended || len(version) == 0 || len(version) > 40 {
+		return "", errors.New("not a firmware image: no version found")
+	}
+	return string(version), nil
 }
 
 func (m *Manager) path() string { return filepath.Join(m.dir, "devices.json") }
@@ -198,9 +272,12 @@ func (m *Manager) handle(conn net.Conn) {
 		return
 	}
 
-	if m.update && hello.FW != client.Version && m.shouldUpdate(hello.ID) {
-		log.Printf("%s: runs client %q, sending %s", hello.ID, hello.FW, client.Version)
-		if err := sendClient(conn); err != nil {
+	m.mu.Lock()
+	fw := m.firmware
+	m.mu.Unlock()
+	if m.update && fw != nil && hello.FW != fw.version && m.shouldUpdate(hello.ID, fw.version) {
+		log.Printf("%s: runs %q, sending %s", hello.ID, hello.FW, fw.version)
+		if err := sendFirmware(conn, fw.image); err != nil {
 			log.Printf("%s: update failed: %v", hello.ID, err)
 		}
 		conn.Close()
@@ -216,7 +293,7 @@ func (m *Manager) handle(conn net.Conn) {
 		log.Printf("%s: new %dx%d panel", hello.ID, hello.W, hello.H)
 	}
 	m.mu.Unlock()
-	d.resize(hello.W, hello.H)
+	d.greet(hello)
 	d.send(event{evAttach, conn})
 
 	for {
@@ -232,32 +309,22 @@ func (m *Manager) handle(conn net.Conn) {
 	}
 }
 
-func (m *Manager) shouldUpdate(id string) bool {
+func (m *Manager) shouldUpdate(id, version string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if last, ok := m.updated[id]; ok && time.Since(last) < updateRetry {
-		log.Printf("%s: still runs an old client after an update; leaving it", id)
+	if last := m.updated[id]; last.version == version && time.Since(last.at) < updateRetry {
+		log.Printf("%s: did not take %s; leaving it for now", id, version)
 		return false
 	}
-	m.updated[id] = time.Now()
+	m.updated[id] = push{version, time.Now()}
 	return true
 }
 
-// sendClient writes the embedded client to a board and restarts it.
-func sendClient(conn net.Conn) error {
-	files := map[string][]byte{"version.py": fmt.Appendf(nil, "VERSION = %q\n", client.Version)}
-	names := append(slices.Clone(client.Names), "version.py") // last: marks the update complete
-	for _, name := range client.Names {
-		files[name] = client.File(name)
-	}
-	conn.SetDeadline(time.Now().Add(60 * time.Second))
-	for _, name := range names {
-		h := proto.Header{Type: proto.MsgFile, A: uint8(len(name))}
-		if err := proto.WriteMsg(conn, h, append([]byte(name), files[name]...)); err != nil {
-			return err
-		}
-	}
-	if err := proto.WriteMsg(conn, proto.Header{Type: proto.MsgReboot}, nil); err != nil {
+// sendFirmware writes a firmware image to a board, which installs it and
+// restarts.
+func sendFirmware(conn net.Conn, image []byte) error {
+	conn.SetDeadline(time.Now().Add(90 * time.Second))
+	if err := proto.WriteMsg(conn, proto.Header{Type: proto.MsgFirmware}, image); err != nil {
 		return err
 	}
 	io.Copy(io.Discard, conn) // wait for the board to hang up

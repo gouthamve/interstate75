@@ -51,7 +51,7 @@ type Stats struct {
 }
 
 type event struct {
-	kind int // evAttach, evDetach, evAck
+	kind int
 	conn net.Conn
 }
 
@@ -59,6 +59,7 @@ const (
 	evAttach = iota
 	evDetach
 	evAck
+	evKick // close the connection so the board reconnects
 )
 
 // Device renders one panel's picture and sends it to the panel when one is
@@ -73,6 +74,7 @@ type Device struct {
 	version int // bumped on any change to cfg
 	reload  int // bumped when the app must re-read its files
 	stats   Stats
+	board   proto.Hello // what the connected board last said about itself
 	subs    map[chan []byte]struct{}
 
 	events chan event
@@ -154,14 +156,27 @@ func (d *Device) Reload() {
 	d.mu.Unlock()
 }
 
-// resize records the panel size a board reported when it connected.
-func (d *Device) resize(w, h int) {
+// greet records what a board reported when it connected, its panel size
+// above all.
+func (d *Device) greet(hello proto.Hello) {
 	d.mu.Lock()
-	if d.cfg.W != w || d.cfg.H != h {
-		d.cfg.W, d.cfg.H = w, h
+	d.board = hello
+	if d.cfg.W != hello.W || d.cfg.H != hello.H {
+		d.cfg.W, d.cfg.H = hello.W, hello.H
 		d.version++
 	}
 	d.mu.Unlock()
+}
+
+// kickIfStale disconnects a board that does not run version, so that it
+// reconnects and is offered the update.
+func (d *Device) kickIfStale(version string) {
+	d.mu.Lock()
+	stale := d.stats.Connected && d.board.FW != version
+	d.mu.Unlock()
+	if stale {
+		d.send(event{kind: evKick})
+	}
 }
 
 // Subscribe returns a stream of preview frames: width and height (u16
@@ -297,6 +312,8 @@ func (d *Device) run() {
 				} else {
 					ev.conn.Close()
 				}
+			case evKick:
+				drop("new firmware available")
 			case evAck:
 				if ev.conn == l.conn && l.inflight > 0 {
 					l.inflight--

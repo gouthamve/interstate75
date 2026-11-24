@@ -2,16 +2,19 @@ package device
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/gouthamve/interstate75/client"
 	"github.com/gouthamve/interstate75/server/proto"
 )
 
-// panel is a stand-in for a board: it speaks the client's side of the protocol.
+// panel is a stand-in for a board: it speaks the board's side of the protocol.
 type panel struct {
 	t    *testing.T
 	conn net.Conn
@@ -164,51 +167,6 @@ func TestReconnectReplaces(t *testing.T) {
 	}
 }
 
-func TestUpdatePush(t *testing.T) {
-	m, addr := start(t, true)
-	p := connect(t, addr, proto.Hello{ID: "old", W: 64, H: 64, FW: "stale"})
-	var names []string
-	for {
-		p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		h, payload, err := proto.ReadMsg(p.conn, 1<<20)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if h.Type == proto.MsgReboot {
-			break
-		}
-		if h.Type != proto.MsgFile {
-			t.Fatalf("unexpected message type %#x", h.Type)
-		}
-		name, body := string(payload[:h.A]), payload[h.A:]
-		names = append(names, name)
-		if name == "version.py" {
-			if string(body) != "VERSION = \""+client.Version+"\"\n" {
-				t.Errorf("version.py: %q", body)
-			}
-		} else if string(body) != string(client.File(name)) {
-			t.Errorf("%s: contents differ", name)
-		}
-	}
-	if want := append(slices.Clone(client.Names), "version.py"); !slices.Equal(names, want) {
-		t.Errorf("files %v, want %v", names, want)
-	}
-	p.conn.Close()
-	if m.Get("old") != nil {
-		t.Error("a board being updated was registered")
-	}
-
-	// It comes back still reporting the old version: stream to it rather
-	// than update it in a loop.
-	again := connect(t, addr, proto.Hello{ID: "old", W: 64, H: 64, FW: "stale"})
-	if h := again.frame(); h.Type == proto.MsgFile {
-		t.Error("update sent twice")
-	}
-	// A current board is left alone.
-	current := connect(t, addr, proto.Hello{ID: "new", W: 64, H: 64, FW: client.Version})
-	current.frame()
-}
-
 func TestSettingsPersist(t *testing.T) {
 	dir := t.TempDir()
 	m, err := NewManager(dir, 20, false)
@@ -233,5 +191,71 @@ func TestSettingsPersist(t *testing.T) {
 	}
 	if _, err := m.AddVirtual("Huge", 4096, 4096); err == nil {
 		t.Error("oversized panel accepted")
+	}
+}
+
+func TestFirmwarePush(t *testing.T) {
+	m, addr := start(t, true)
+	path := filepath.Join(t.TempDir(), "i75.bin")
+	image := func(version string) []byte {
+		return []byte("code\x00" + versionMarker + version + "\x00more code")
+	}
+	if err := os.WriteFile(path, image("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.WatchFirmware(path)
+
+	// A board on other firmware is sent the image and nothing else.
+	p := connect(t, addr, proto.Hello{ID: "fw", W: 64, H: 64, FW: "v0"})
+	p.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	h, payload, err := proto.ReadMsg(p.conn, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Type != proto.MsgFirmware || string(payload) != string(image("v1")) {
+		t.Fatalf("got message type %#x with %d bytes", h.Type, len(payload))
+	}
+	p.conn.Close()
+	if m.Get("fw") != nil {
+		t.Error("a board being updated was registered")
+	}
+	// It comes back still on the old version: stream to it rather than
+	// update it in a loop.
+	stuck := connect(t, addr, proto.Hello{ID: "fw", W: 64, H: 64, FW: "v0"})
+	if h := stuck.frame(); h.Type == proto.MsgFirmware {
+		t.Error("update sent twice")
+	}
+
+	// Running it, the board is streamed to.
+	current := connect(t, addr, proto.Hello{ID: "fw", W: 64, H: 64, FW: "v1"})
+	for began := time.Now(); time.Since(began) < 1500*time.Millisecond; {
+		current.frame()
+	}
+
+	// A new file on disk: the board is disconnected so that it comes back
+	// for it.
+	if err := os.WriteFile(path, image("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.Chtimes(path, time.Now(), time.Now().Add(time.Hour))
+	m.loadFirmware()
+	for {
+		current.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, _, err := proto.ReadMsg(current.conn, 1<<20); err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Fatalf("waiting to be disconnected: %v", err)
+			}
+			break
+		}
+		proto.WriteMsg(current.conn, proto.Header{Type: proto.MsgAck}, nil)
+	}
+	again := connect(t, addr, proto.Hello{ID: "fw", W: 64, H: 64, FW: "v1"})
+	again.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if h, payload, err := proto.ReadMsg(again.conn, 1<<20); err != nil || h.Type != proto.MsgFirmware || string(payload) != string(image("v2")) {
+		t.Fatalf("after a new file: type %#x, %v", h.Type, err)
+	}
+
+	if _, err := firmwareVersion([]byte("not firmware")); err == nil {
+		t.Error("a file with no version was accepted")
 	}
 }

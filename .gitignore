@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
-client/secrets.py
+/secrets.py
 .DS_Store
 /data/
 /i75d
+/firmware/build/

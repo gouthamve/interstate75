@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// The same frames and bytes are in client/tests/test_decode.py, which checks
+// The same frames and bytes are in firmware/test/decode_test.cpp, which checks
 // the board's decoders. Change both together.
 var (
 	goldenPrev = []uint16{0, 0, 0, 0, 0xF800, 0xF800, 0, 0, 0, 0, 0, 0, 0x07E0, 0, 0, 0x001F}

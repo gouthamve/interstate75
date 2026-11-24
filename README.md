@@ -1,9 +1,9 @@
 # interstate75
 
-LED matrix panels driven by Pimoroni Interstate 75 W (RP2350) boards, with everything they show drawn by one server. Each board runs a small MicroPython client that connects to the server over WiFi and displays the frames it is sent. Screens, settings, GIFs and photos live on the server, so adding a screen or a panel never means reflashing a board.
+LED matrix panels driven by Pimoroni Interstate 75 W (RP2350) boards, with everything they show drawn by one server. Each board runs a small firmware that connects to the server over WiFi and displays the frames it is sent. Screens, settings, GIFs and photos live on the server, so adding a screen or a panel never means reflashing a board.
 
 ```
-server (Go, always on)                         board (MicroPython)
+server (Go, always on)                         board (C++ firmware)
   draws each panel's picture 20 times a second    joins WiFi, connects to the server,
   control page + live preview on :8075     --->   says its id and panel size,
   boards connect to :7575                         shows each frame and acknowledges it
@@ -12,31 +12,32 @@ server (Go, always on)                         board (MicroPython)
 ## Server
 
 ```sh
-make server     # or: make build && ./i75d -data /var/lib/i75
+make server     # or: make build && ./i75d -data /var/lib/i75 -firmware i75.bin
 ```
 
 Open `http://<server>:8075/`. The page lists every panel, shows a live preview of the selected one, and sets its display, colour, brightness and speed. `+` adds a preview panel of any size that exists only in the browser, for working on screens without hardware.
 
-Settings and uploads are kept in the `-data` directory (`data/` by default). Other flags: `-http`, `-panels`, `-fps` (default 20), `-update=false` (see below). There is no authentication: anyone on the network can change the displays.
+Settings and uploads are kept in the `-data` directory (`data/` by default). Other flags: `-http`, `-panels`, `-fps` (default 20, at most 60), `-firmware` and `-update=false` (see below). There is no authentication: anyone on the network can change the displays.
 
 ## Boards
 
-Once per board, over USB (close Thonny or anything else using the serial port):
+The firmware is in `firmware/`: C++ on the Pico SDK, built in Docker so nothing but Docker is needed on the host. Once per board, over USB:
 
 ```sh
-make setup                                     # venv + mpremote
-cp secrets.py.example client/secrets.py        # then fill in WiFi name and password
-make flash                                     # copy the client to the board
-make config SIZE=128x128 SERVER=192.168.1.10   # its panel, and where the server is
+make setup                                              # venv with the tools for talking to the board
+cp secrets.py.example secrets.py                        # then fill in WiFi name and password
+make firmware                                           # build firmware/build/i75.uf2 and i75.bin
+make flash                                              # write it to the board
+make config SIZE=128x128 SERVER=192.168.1.10 WIFI=1     # its panel, the server, and the WiFi details
 ```
 
-`SIZE` is one of the firmware's `DISPLAY_INTERSTATE75_*` sizes: 32x32, 64x32, 64x64, 96x32, 96x48, 128x32, 128x64, 128x128, 192x64, 256x64. `SERVER` is the server's address, with `:port` if not 7575; give it a fixed address in your router. With more than one board plugged in, pick one with `MPREMOTE=".venv/bin/mpremote connect /dev/cu.usbmodemXXXX"`.
+`make flash` puts the board into its USB bootloader by itself, whether it runs this firmware or MicroPython; if the board does not respond, hold BOOT, tap RESET and run it again. It writes a partition table with two firmware slots, then the firmware. `SIZE` is the picture size: up to 64 rows for a single panel, and multiples of 64 rows for 64-row panels chained side by side (a 128x128 is two 128x64 panels, the second showing the lower half), up to 32,768 pixels. `SERVER` is the server's address or name, with `:port` if not 7575; give it a fixed address in your router. Settings are stored on the board and survive flashing and updates; `make config` with only the values to change updates those, and `make show` prints them.
 
 The board then appears on the control page, named after the end of its MAC address; rename it there.
 
-After that, boards update themselves: when one connects running client code different from the code built into the server, the server sends it the new files and restarts it. A change to `client/` reaches every board by restarting the server. A client that cannot connect at all cannot be fixed this way and needs `make flash` again. Run the server with `-update=false` to leave boards alone.
+After that, boards update themselves. The server watches the firmware file it was started with (`make server` uses `firmware/build/i75.bin`); when the file changes, boards running anything else are sent it, which takes about 15 seconds a board. So `make firmware` is all it takes to update every board. A new image is written to the slot that is not running and started on trial: it becomes permanent only once it has reached the server again, and a board that cannot do that within 30 seconds restarts into the firmware it had. Run the server with `-update=false` to leave boards alone.
 
-A board that loses the server keeps its last picture for 10 seconds, then shows `NO SERVER` and its own IP address, and retries every 2 seconds. Problems are appended to `error.log` on the board (`.venv/bin/mpremote cat error.log`). `make repl` shows its log, including frames per second and kB/s received.
+A board that loses the server keeps its last picture for 10 seconds, then shows `NO SERVER` and its own IP address, and retries every 2 seconds. `make monitor` shows its log: WiFi, errors, and frames per second received.
 
 ## Performance
 
@@ -50,15 +51,17 @@ What each screen costs to send to a 128x128 panel at 20 frames a second (`go tes
 | GIF (`media/campfire-128.gif`) | 778 | 0.12 |
 | Clock, photos, solid colour | 89 | 0.01 |
 
-Measured on an Interstate 75 W (RP2350) over WiFi, as frames the board confirmed showing. "Ceiling" is with the server drawing 60 a second (`-fps 60`):
+Measured on an Interstate 75 W (RP2350) over WiFi, as frames the board confirmed showing, with the server drawing its maximum of 60 a second (`-fps 60`):
 
-| Screen | 64x64 ceiling | 128x128 ceiling | 128x128 at the default 20 |
+| Screen | 64x64 | 128x128 | 128x128, earlier MicroPython client |
 |---|---|---|---|
-| Benchmark (noise) | 43 | 14 | 14 |
-| Fireplace | 30 (all it draws) | 27 | 20 |
-| Rain | 59 | 40 | 20 |
+| Benchmark (noise) | 60 | about 55 | 14 |
+| Fireplace | 30 (all it draws) | 60 | 27 |
+| Rain | 58 | 60 | 40 |
 
-The link carried about 3.6 Mbit/s, which is the limit: a 128x128 screen holds 20 frames a second as long as it needs less than about 22 KB a frame. Only full-screen content with more than 256 colours changing everywhere (noise, video) falls short, at about 14. To measure again, select a screen and read the fps on the control page or in the server log.
+Every screen is limited by the server's 60 frames a second except noise at 128x128, which is limited by the radio: the link carries about 15 Mbit/s, against 3.6 with the MicroPython client this project started with. Over five minutes at that rate it stayed between 50 and 59 apart from one dip of under a minute, which it recovered from by itself; ordinary screens at 20 a second use a fraction of the link. Decoding a 128x128 frame takes the board 3 ms. To measure again, select a screen and read the fps on the control page, in the server log or in `make monitor`.
+
+The firmware also shows more of each colour than the stock driver: frames are gamma corrected to 14 bits and dithered down to the panel's 10, so dark shades keep their steps instead of banding, and brightness is applied on the board at that precision.
 
 The server never queues frames for a slow board. At most two are in flight; anything drawn while it waits is skipped, so a weak link lowers the frame rate instead of adding delay.
 
@@ -94,12 +97,14 @@ for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/a
 
 | Path | Purpose |
 |---|---|
-| `client/` | What runs on a board: WiFi, the connection, frame decoding |
+| `firmware/` | What runs on a board: panel scan-out, WiFi, the connection, frame decoding, updates |
+| `tools/` | Flashing a board and changing its settings over USB |
+| `third_party/pico-sdk` | The Pico SDK, as a git submodule |
 | `server/proto/` | The wire format, documented at the top of `proto.go` |
-| `server/device/` | Panels: settings, render loops, board connections, client updates |
+| `server/device/` | Panels: settings, render loops, board connections, firmware updates |
 | `server/apps/` | The screens, plus GIF and photo storage |
 | `server/canvas/` | What screens draw on |
 | `server/web/` | Control page and API |
 | `hardware/` | Printable stands and panel connectors |
 
-`make test` runs the server's tests. `make client-test` checks a connected board's decoders against the same bytes.
+`make test` runs the server's tests. `make firmware-test` checks the firmware's decoders, on this computer, against the same bytes the server's encoder tests use.

@@ -12,8 +12,8 @@
 //	MsgDelta  spans of (skip u16, count u16, count pixels) over the last frame
 //	MsgPal    b palette entries (u16), then one index byte per pixel
 //
-// The panel answers each frame with MsgAck. The client side of this lives in
-// client/decode.py and client/main.py.
+// The panel answers each frame with MsgAck. The board's side of this lives in
+// firmware/src/decode.hpp and firmware/src/client.cpp.
 package proto
 
 import (
@@ -24,13 +24,13 @@ import (
 )
 
 const (
-	MsgHello  = 0x01 // panel -> server, JSON payload
-	MsgAck    = 0x02 // panel -> server, one per frame shown
-	MsgRaw    = 0x10
-	MsgDelta  = 0x11
-	MsgPal    = 0x12
-	MsgFile   = 0x20 // a = name length; payload = name, then contents
-	MsgReboot = 0x21
+	MsgHello = 0x01 // panel -> server, JSON payload
+	MsgAck   = 0x02 // panel -> server, one per frame shown
+	MsgRaw   = 0x10
+	MsgDelta = 0x11
+	MsgPal   = 0x12
+	// A firmware image. The board installs it and restarts.
+	MsgFirmware = 0x22
 )
 
 const HeaderSize = 8
@@ -47,7 +47,7 @@ type Hello struct {
 	ID string `json:"id"`
 	W  int    `json:"w"`
 	H  int    `json:"h"`
-	FW string `json:"fw"`
+	FW string `json:"fw"` // the firmware version it runs
 }
 
 // WriteMsg sends the header and payload in one write.
@@ -185,7 +185,7 @@ func encodePalette(cur []uint16, limit int) ([]byte, int) {
 }
 
 // Decode applies a frame message to fb, as the panel does. It is the
-// reference for client/decode.py and is used by tests and virtual panels.
+// reference for the firmware's decoders and is used by tests and virtual panels.
 func Decode(h Header, payload []byte, fb []uint16) error {
 	n := len(fb)
 	switch h.Type {
