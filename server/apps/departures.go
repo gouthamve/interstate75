@@ -19,6 +19,12 @@ type departuresSettings struct {
 	Entity sensors `yaml:"entity"`
 	// Within leaves out departures further off than this. 1h if left out.
 	Within time.Duration `yaml:"within"`
+	// Calendar is a Home Assistant calendar. When given, there is only
+	// something to show in the run up to an event that has an address,
+	// and then it is urgent.
+	Calendar string `yaml:"calendar"`
+	// Before is how long ahead of such an event that starts. 1h if left out.
+	Before time.Duration `yaml:"before"`
 }
 
 // sensors is one entity id or a list of them.
@@ -41,26 +47,43 @@ func (s departuresSettings) Check() error {
 			return errors.New("entity has an empty name in it")
 		}
 	}
-	if s.Within < 0 {
-		return errors.New("within cannot be negative")
+	if s.Within < 0 || s.Before < 0 {
+		return errors.New("within and before cannot be negative")
+	}
+	if s.Before > 0 && s.Calendar == "" {
+		return errors.New("before needs a calendar")
 	}
 	return nil
 }
 
 // departures shows when the next trams and trains leave: a board of them
 // alone, or as an overlay a strip with each line's next times. It has
-// nothing to show when nothing is leaving.
+// nothing to show when nothing is leaving, nor, when it follows a
+// calendar, when there is nowhere to be.
 type departures struct {
-	env    Env
-	ids    []string
-	within time.Duration
+	env Env
+	s   departuresSettings
 }
 
 func newDepartures(env Env, s departuresSettings) App {
 	if s.Within == 0 {
 		s.Within = time.Hour
 	}
-	return &departures{env, s.Entity, s.Within}
+	if s.Before == 0 {
+		s.Before = time.Hour
+	}
+	return &departures{env, s}
+}
+
+// due reports whether an event with an address starts within Before.
+func (d *departures) due() bool {
+	now := d.env.now()
+	for _, e := range d.env.Hass.Events(d.s.Calendar) {
+		if !e.AllDay && strings.TrimSpace(e.Location) != "" && e.Start.After(now) && !e.Start.After(now.Add(d.s.Before)) {
+			return true
+		}
+	}
+	return false
 }
 
 type departure struct {
@@ -73,7 +96,7 @@ type departure struct {
 func (d *departures) coming() []departure {
 	now := d.env.now()
 	var out []departure
-	for _, id := range d.ids {
+	for _, id := range d.s.Entity {
 		sensor, _ := d.env.Hass.Entity(id)
 		list, _ := sensor.Attrs["departures"].([]any)
 		for _, item := range list {
@@ -88,7 +111,7 @@ func (d *departures) coming() []departure {
 			// still lists what has left, or is too close to walk to.
 			walk, _ := m["walking_time"].(float64)
 			wait := at.Sub(now)
-			if wait < time.Duration(max(walk, 0)*float64(time.Minute)) || wait > d.within {
+			if wait < time.Duration(max(walk, 0)*float64(time.Minute)) || wait > d.s.Within {
 				continue
 			}
 			dep := departure{line: line, at: at, badge: canvas.RGB(90, 90, 90), text: 0xFFFFFF}
@@ -111,10 +134,15 @@ func (d *departures) coming() []departure {
 }
 
 func (d *departures) Status() Status {
-	if len(d.coming()) == 0 {
+	switch {
+	case len(d.coming()) == 0:
 		return Hidden
+	case d.s.Calendar == "":
+		return Normal
+	case d.due():
+		return Urgent
 	}
-	return Normal
+	return Hidden
 }
 
 // minutes is how long until dep leaves, as a station board counts it.

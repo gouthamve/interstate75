@@ -414,6 +414,33 @@ func TestDepartures(t *testing.T) {
 		t.Error("showing departures of a sensor that is not there")
 	}
 
+	// Following a calendar, it is urgent in the hour before an event that
+	// has an address (the dentist, 40 minutes off) and hidden otherwise.
+	h.entities["sensor.stop"] = stop(leaving("M10", "Hbf", "#D82020", 9*time.Minute), leaving("M10", "Hbf", "#D82020", 49*time.Minute))
+	dated := func(settings string) App {
+		t.Helper()
+		make, err := Parse("departures", []byte("entity: sensor.stop\ncalendar: calendar.home\n"+settings))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return make(env)
+	}
+	now = testNow
+	if got := StatusOf(dated("")); got != Urgent {
+		t.Errorf("40 minutes before the dentist: status %d", got)
+	}
+	if got := StatusOf(dated("before: 30m")); got != Hidden {
+		t.Errorf("40 minutes before the dentist, told 30: status %d", got)
+	}
+	now = testNow.Add(41 * time.Minute) // started; dinner has no address
+	if got := StatusOf(dated("before: 12h")); got != Hidden {
+		t.Errorf("with only an event without an address ahead: status %d", got)
+	}
+	now = testNow
+	if _, err := Parse("departures", []byte("entity: sensor.stop\nbefore: 1h")); err == nil {
+		t.Error("before without a calendar was accepted")
+	}
+
 	// Several stops are merged in order of time.
 	h.entities["sensor.stop"] = stop(leaving("M10", "Hbf", "#D82020", 9*time.Minute))
 	h.entities["sensor.sbahn"] = stop(leaving("S7", "Potsdam", "#008D4F", 4*time.Minute))

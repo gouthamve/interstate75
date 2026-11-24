@@ -31,7 +31,7 @@ screens:
   fire:    {app: fire, speed: 0.8}
   family:  {app: pics, hold: 10s}
   playing: {app: nowplaying, entity: media_player.living_room}
-  trams:   {app: departures, entity: sensor.my_stop_departures, eager: true, urgent: overlay}
+  trams:   {app: departures, entity: sensor.my_stop_departures, calendar: calendar.personal, urgent: overlay}
 
 rotations:
   morning:
@@ -46,8 +46,9 @@ panels:
   e1a2:
     default: evening
     schedule:
-      - {at: "07:00-09:30", days: mon-fri, show: morning, watch: [trams]}
+      - {at: "07:00-09:30", days: mon-fri, show: morning}
       - {at: "23:00-07:00", show: off, brightness: 10}
+    watch: [trams]
 ```
 
 **Screens** are an app with its settings, under a name of your choosing. Every screen also accepts `speed` (a multiplier), `urgent` (`takeover` or `overlay`: how it appears when it is urgent) and `eager: true` (treat it as urgent whenever it has anything to show). A screen named `off` always exists.
@@ -60,7 +61,7 @@ panels:
 | `gif` | An uploaded GIF or image | |
 | `pics` | Uploaded photos in turn | `hold` (time on each, default `5s`) |
 | `nowplaying` | Album art, title and artist while a media player is playing; nothing otherwise | `entity` (required), `text: false` to show the art alone |
-| `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (required: a departures sensor, or a list of them), `within` (how far ahead to look, default `1h`) |
+| `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (required: a departures sensor, or a list of them), `within` (how far ahead to look, default `1h`), `calendar` (show only in the run up to an event that has a location, and be urgent then), `before` (how long ahead of the event that starts, default `1h`) |
 | `bench` | Noise, for measuring the link | |
 
 Screens without a `color` use the one picked on the control page. Uploads belong to a screen and are kept in `data/screens/<name>/`, so two `pics` screens are two albums.
@@ -77,7 +78,7 @@ What a panel shows is decided in this order:
 4. The first matching `schedule` entry.
 5. `default`.
 
-So `trams` above never appears in a rotation, because it is only watched; being eager, and watched only by the morning entry, it puts the next departures along the bottom of whatever is showing on weekday mornings. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to the panel's `watch`.
+So `trams` above never appears in a rotation, because it is only watched, and stays out of the way until an hour before a calendar event that has a location. From then until the event starts it puts the next departures along the bottom of whatever is showing. Without a `calendar` it is never urgent of its own accord: give it `eager: true`, and list it in the `watch` of a schedule entry to limit it to part of the day. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to the panel's `watch`.
 
 `departures` reads the sensors of the [Berlin transport integration](https://github.com/vas3k/home-assistant-berlin-transport), one for each stop; pick the lines and directions there. It counts the minutes itself, and leaves out departures that are cancelled or closer than the stop's walking time.
 
