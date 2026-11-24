@@ -40,7 +40,6 @@ const (
 type firmware struct {
 	version string
 	image   []byte
-	modTime time.Time
 }
 
 type push struct {
@@ -60,6 +59,7 @@ type Manager struct {
 
 	firmwarePath string
 	firmware     *firmware
+	firmwareSeen time.Time // the file's time when last read, usable or not
 }
 
 // NewManager loads the known panels from dir and starts drawing for them.
@@ -117,26 +117,29 @@ func (m *Manager) WatchFirmware(path string) {
 // reconnect to receive it.
 func (m *Manager) loadFirmware() {
 	m.mu.Lock()
-	path, current := m.firmwarePath, m.firmware
+	path, current, seen := m.firmwarePath, m.firmware, m.firmwareSeen
 	m.mu.Unlock()
 	if path == "" {
 		return
 	}
 	info, err := os.Stat(path)
-	if err != nil || (current != nil && info.ModTime().Equal(current.modTime)) {
+	if err != nil || info.ModTime().Equal(seen) {
 		return
 	}
 	image, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
+	m.mu.Lock()
+	m.firmwareSeen = info.ModTime()
+	m.mu.Unlock()
 	version, err := firmwareVersion(image)
 	if err != nil {
 		log.Printf("%s: %v", path, err)
 		return
 	}
 	m.mu.Lock()
-	m.firmware = &firmware{version: version, image: image, modTime: info.ModTime()}
+	m.firmware = &firmware{version: version, image: image}
 	m.mu.Unlock()
 	if current != nil && current.version == version {
 		return
