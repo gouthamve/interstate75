@@ -198,7 +198,6 @@ var All = []Entry{
 	entry("pics", "Photos", newPics),
 	entry("clock", "Clock", newClock),
 	entry("nowplaying", "Now playing", newNowPlaying),
-	entry("leave", "Time to leave", newLeave),
 	entry("departures", "Departures", newDepartures),
 	entry("bench", "Benchmark", func(Env, none) App { return bench{} }),
 	entry("off", "Off", func(Env, none) App { return off{} }),
