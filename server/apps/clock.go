@@ -1,19 +1,24 @@
 package apps
 
 import (
-	"time"
-
 	"github.com/gouthamve/interstate75/server/canvas"
 )
 
 // clock shows the time in the picked colour, with the date beneath when
 // there is room.
-type clock struct{ colour uint32 }
+type clock struct {
+	env    Env
+	colour Colour
+}
 
-func (c *clock) Configure(s Settings) { c.colour = s.Color }
+func newClock(env Env, c struct {
+	Color Colour `yaml:"color"`
+}) App {
+	return &clock{env, c.Color}
+}
 
 func (c *clock) Step(_ float64, f *canvas.Frame) {
-	now := time.Now()
+	now, colour := c.env.now(), c.env.colour(c.colour)
 	text := now.Format("15:04")
 	if now.Second()%2 == 1 {
 		text = now.Format("15 04")
@@ -27,9 +32,9 @@ func (c *clock) Step(_ float64, f *canvas.Frame) {
 	}
 	y := (f.H - height) / 2
 	f.Fill(0)
-	f.TextCentered(y, text, c.colour, scale)
+	f.TextCentered(y, text, colour, scale)
 	if showDate {
-		dim := canvas.RGB(uint8(c.colour>>16&0xFF/2), uint8(c.colour>>8&0xFF/2), uint8(c.colour&0xFF/2))
+		dim := canvas.RGB(uint8(colour>>16&0xFF/2), uint8(colour>>8&0xFF/2), uint8(colour&0xFF/2))
 		f.TextCentered(y+canvas.CharH*scale+2, date, dim, 1)
 	}
 }

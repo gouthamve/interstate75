@@ -6,7 +6,7 @@ import (
 	"github.com/gouthamve/interstate75/server/canvas"
 )
 
-// gifApp plays the panel's uploaded animation. It is created again after
+// gifApp plays the screen's uploaded animation. It is created again after
 // each upload, so it reads the file once.
 type gifApp struct {
 	frames []animFrame
@@ -14,15 +14,13 @@ type gifApp struct {
 	wait   float64
 }
 
-func newGif(env Env) App {
+func newGif(env Env, _ none) App {
 	g := &gifApp{}
 	if data, err := os.ReadFile(animPath(env.Dir)); err == nil {
 		g.frames, _ = decodeAnim(data, env.W, env.H)
 	}
 	return g
 }
-
-func (g *gifApp) Configure(Settings) {}
 
 func (g *gifApp) Step(dt float64, f *canvas.Frame) {
 	if len(g.frames) == 0 {

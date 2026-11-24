@@ -37,7 +37,7 @@ func call(t *testing.T, method, url string, body []byte, wantStatus int, out any
 }
 
 func TestAPI(t *testing.T) {
-	m, err := device.NewManager(t.TempDir(), 20, false)
+	m, err := device.NewManager(device.Options{Dir: t.TempDir(), FPS: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,10 +50,13 @@ func TestAPI(t *testing.T) {
 	if !strings.Contains(string(page), "<title>Matrix</title>") {
 		t.Error("control page not served")
 	}
-	var appList []map[string]string
-	call(t, "GET", srv.URL+"/api/apps", nil, 200, &appList)
-	if len(appList) < 6 || appList[0]["name"] != "fire" || appList[0]["label"] != "Fireplace" {
-		t.Errorf("apps %v", appList)
+	var shows struct {
+		Shows []show
+		Error string
+	}
+	call(t, "GET", srv.URL+"/api/shows", nil, 200, &shows)
+	if len(shows.Shows) != 8 || shows.Shows[0] != (show{Name: "fire", Label: "Fireplace", App: "fire"}) || shows.Error != "" {
+		t.Errorf("shows %+v", shows)
 	}
 
 	var list []description
@@ -63,17 +66,21 @@ func TestAPI(t *testing.T) {
 	}
 	var d description
 	call(t, "POST", srv.URL+"/api/devices", []byte(`{"name":"Desk","width":128,"height":64}`), 200, &d)
-	if d.Name != "Desk" || d.Width != 128 || d.Height != 64 || !d.Virtual || d.Effect != "fire" {
+	if d.Name != "Desk" || d.Width != 128 || d.Height != 64 || !d.Virtual || d.Pin != "fire" {
 		t.Fatalf("created %+v", d)
 	}
 	call(t, "POST", srv.URL+"/api/devices", []byte(`{"name":"Bad","width":0,"height":64}`), 400, nil)
 	base := srv.URL + "/api/devices/" + d.ID
 
-	call(t, "POST", base+"/state", []byte(`{"effect":"rain","brightness":80,"name":"Shelf"}`), 200, &d)
-	if d.Effect != "rain" || d.Brightness != 80 || d.Name != "Shelf" || d.Speed != 1 {
+	call(t, "POST", base+"/state", []byte(`{"pin":"rain","brightness":80,"name":"Shelf"}`), 200, &d)
+	if d.Pin != "rain" || d.Brightness != 80 || d.Name != "Shelf" || d.Speed != 1 {
 		t.Errorf("after update %+v", d)
 	}
-	call(t, "POST", base+"/state", []byte(`{"effect":"nope"}`), 400, nil)
+	call(t, "POST", base+"/state", []byte(`{"pin":"nope"}`), 400, nil)
+	call(t, "POST", base+"/state", []byte(`{"pin":""}`), 200, &d)
+	if d.Pin != "" {
+		t.Errorf("unpinned, but pin is %q", d.Pin)
+	}
 	call(t, "GET", srv.URL+"/api/devices/missing/state", nil, 404, nil)
 
 	// Preview: a frame is the size line plus three bytes a pixel.
@@ -94,28 +101,39 @@ func TestAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call(t, "POST", base+"/gif", gif, 200, &d)
-	if d.Effect != "gif" {
-		t.Errorf("after GIF upload the panel shows %q", d.Effect)
+	// Uploads belong to screens, and only to screens of the right app.
+	screens := srv.URL + "/api/screens/"
+	call(t, "POST", screens+"gif/gif", gif, 200, nil)
+	call(t, "POST", screens+"gif/gif", []byte("junk"), 400, nil)
+	call(t, "POST", screens+"clock/gif", gif, 404, nil)
+	call(t, "POST", screens+"nope/gif", gif, 404, nil)
+	call(t, "POST", base+"/state", []byte(`{"pin":"gif"}`), 200, nil)
+	for began := time.Now(); m.Get(d.ID).Showing().Screen != "gif"; time.Sleep(20 * time.Millisecond) {
+		if time.Since(began) > 3*time.Second {
+			t.Fatalf("showing %+v after pinning the GIF", m.Get(d.ID).Showing())
+		}
 	}
-	call(t, "POST", base+"/gif", []byte("junk"), 400, nil)
+	call(t, "GET", base+"/state", nil, 200, &d)
+	if d.Showing.Screen != "gif" || d.Showing.Why != "pinned" {
+		t.Errorf("state reports %+v", d.Showing)
+	}
 
 	var pics struct{ Pics []string }
-	call(t, "POST", base+"/pics", gif, 200, &pics)
-	call(t, "POST", base+"/pics", gif, 200, &pics)
+	call(t, "POST", screens+"pics/pics", gif, 200, &pics)
+	call(t, "POST", screens+"pics/pics", gif, 200, &pics)
 	if len(pics.Pics) != 2 {
 		t.Fatalf("pics %v", pics.Pics)
 	}
-	res, _ = http.Get(base + "/pics/" + pics.Pics[0])
+	res, _ = http.Get(screens + "pics/pics/" + pics.Pics[0])
 	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
 		t.Errorf("fetching a picture: %d %s", res.StatusCode, res.Header.Get("Content-Type"))
 	}
-	call(t, "GET", base+"/pics/..%2F..%2Fdevices.json", nil, 404, nil)
-	call(t, "DELETE", base+"/pics/"+pics.Pics[0], nil, 200, &pics)
+	call(t, "GET", screens+"pics/pics/..%2F..%2Fdevices.json", nil, 404, nil)
+	call(t, "DELETE", screens+"pics/pics/"+pics.Pics[0], nil, 200, &pics)
 	if len(pics.Pics) != 1 {
 		t.Errorf("after removing one: %v", pics.Pics)
 	}
-	call(t, "DELETE", base+"/pics", nil, 200, &pics)
+	call(t, "DELETE", screens+"pics/pics", nil, 200, &pics)
 	if len(pics.Pics) != 0 {
 		t.Errorf("after removing all: %v", pics.Pics)
 	}

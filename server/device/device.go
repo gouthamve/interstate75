@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gouthamve/interstate75/server/apps"
 	"github.com/gouthamve/interstate75/server/canvas"
+	"github.com/gouthamve/interstate75/server/config"
+	"github.com/gouthamve/interstate75/server/director"
 	"github.com/gouthamve/interstate75/server/proto"
 )
 
@@ -25,13 +26,25 @@ const (
 
 // State is what the control page can change.
 type State struct {
-	Effect     string  `json:"effect"`
+	// Pin is the screen or rotation to show whatever the schedule says;
+	// "" follows the schedule.
+	Pin        string  `json:"pin"`
 	Speed      float64 `json:"speed"`
-	Brightness int     `json:"brightness"`
-	Color      string  `json:"color"`
+	Brightness int     `json:"brightness"` // unless the schedule sets one
+	Color      string  `json:"color"`      // for screens without a colour of their own
+
+	// Effect is what Pin was called before there were schedules.
+	Effect string `json:"effect,omitempty"`
 }
 
-var defaultState = State{Effect: "fire", Speed: 1, Brightness: 50, Color: "#ff7a18"}
+var defaultState = State{Pin: "fire", Speed: 1, Brightness: 50, Color: "#ff7a18"}
+
+// Live is what every panel draws from: the config file as last read, and
+// Home Assistant if it is set up.
+type Live struct {
+	Config *config.Config
+	Hass   apps.Sources
+}
 
 // Config is what is remembered about a panel between runs.
 type Config struct {
@@ -51,28 +64,32 @@ type Stats struct {
 }
 
 type event struct {
-	kind int
-	conn net.Conn
+	kind   int
+	conn   net.Conn
+	screen string
+	notice director.Notice
 }
 
 const (
 	evAttach = iota
 	evDetach
 	evAck
-	evKick // close the connection so the board reconnects
+	evKick   // close the connection so the board reconnects
+	evReload // a screen's files changed
+	evNotify
 )
 
 // Device renders one panel's picture and sends it to the panel when one is
 // connected. All drawing and sending happens on its run goroutine.
 type Device struct {
-	id  string
-	dir string
-	fps int
+	id   string
+	dir  string // the data directory
+	fps  int
+	live *atomic.Pointer[Live]
 
 	mu      sync.Mutex
 	cfg     Config
-	version int // bumped on any change to cfg
-	reload  int // bumped when the app must re-read its files
+	showing director.Info
 	stats   Stats
 	board   proto.Hello // what the connected board last said about itself
 	subs    map[chan []byte]struct{}
@@ -81,11 +98,12 @@ type Device struct {
 	quit   chan struct{}
 }
 
-func newDevice(cfg Config, dataDir string, fps int) *Device {
+func newDevice(cfg Config, dataDir string, fps int, live *atomic.Pointer[Live]) *Device {
 	d := &Device{
 		id:     cfg.ID,
-		dir:    filepath.Join(dataDir, cfg.ID),
+		dir:    dataDir,
 		fps:    fps,
+		live:   live,
 		cfg:    cfg,
 		subs:   map[chan []byte]struct{}{},
 		events: make(chan event, 16),
@@ -97,8 +115,12 @@ func newDevice(cfg Config, dataDir string, fps int) *Device {
 
 func (d *Device) ID() string { return d.id }
 
-// Dir is where this panel's uploads are kept.
-func (d *Device) Dir() string { return d.dir }
+// Showing reports what the panel last drew, and why.
+func (d *Device) Showing() director.Info {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.showing
+}
 
 func (d *Device) Config() Config {
 	d.mu.Lock()
@@ -122,8 +144,8 @@ func (d *Device) Update(changes map[string]any) error {
 		number, isNumber := value.(float64)
 		text, isText := value.(string)
 		switch {
-		case key == "effect" && isText && apps.Exists(text):
-			cfg.State.Effect = text
+		case key == "pin" && isText && (text == "" || d.live.Load().Config.Has(text)):
+			cfg.State.Pin = text
 		case key == "speed" && isNumber:
 			cfg.State.Speed = min(3, max(0.1, number))
 		case key == "brightness" && isNumber:
@@ -137,24 +159,16 @@ func (d *Device) Update(changes map[string]any) error {
 		}
 	}
 	d.cfg = cfg
-	d.version++
 	return nil
 }
 
 func validColour(s string) bool {
-	if len(s) != 7 || s[0] != '#' {
-		return false
-	}
-	_, err := strconv.ParseUint(s[1:], 16, 32)
+	_, err := apps.ParseColour(s)
 	return err == nil
 }
 
-// Reload makes the current app start again, picking up changed files.
-func (d *Device) Reload() {
-	d.mu.Lock()
-	d.reload++
-	d.mu.Unlock()
-}
+// Notify shows a message on the panel for a while.
+func (d *Device) Notify(n director.Notice) { d.send(event{kind: evNotify, notice: n}) }
 
 // greet records what a board reported when it connected, its panel size
 // above all.
@@ -163,7 +177,6 @@ func (d *Device) greet(hello proto.Hello) {
 	d.board = hello
 	if d.cfg.W != hello.W || d.cfg.H != hello.H {
 		d.cfg.W, d.cfg.H = hello.W, hello.H
-		d.version++
 	}
 	d.mu.Unlock()
 }
@@ -241,13 +254,11 @@ func (d *Device) run() {
 
 	var (
 		l          link
-		app        apps.App
+		show       = director.New()
 		frame      *canvas.Frame
 		cur        []uint16
 		dirty      bool // cur has not been offered to the panel yet
-		appName    string
-		seen       = -1
-		seenReload = -1
+		brightness int
 		last       = time.Now()
 		statsAt    = time.Now()
 		logAt      = time.Now()
@@ -265,9 +276,7 @@ func (d *Device) run() {
 		if l.conn == nil || !dirty || l.inflight >= window {
 			return
 		}
-		d.mu.Lock()
-		scale := uint8(d.cfg.State.Brightness * 255 / 100)
-		d.mu.Unlock()
+		scale := uint8(brightness * 255 / 100)
 		prev := l.shown
 		if scale != l.scale {
 			prev = nil // a brightness change repaints every pixel
@@ -314,6 +323,10 @@ func (d *Device) run() {
 				}
 			case evKick:
 				drop("new firmware available")
+			case evReload:
+				show.Reload(ev.screen)
+			case evNotify:
+				show.Notify(ev.notice)
 			case evAck:
 				if ev.conn == l.conn && l.inflight > 0 {
 					l.inflight--
@@ -323,29 +336,28 @@ func (d *Device) run() {
 			}
 
 		case now := <-ticker.C:
-			d.mu.Lock()
-			cfg, version, reload := d.cfg, d.version, d.reload
-			d.mu.Unlock()
-
-			if frame == nil || frame.W != cfg.W || frame.H != cfg.H || cfg.State.Effect != appName || reload != seenReload {
-				appName, seenReload, seen = cfg.State.Effect, reload, -1
+			cfg, live := d.Config(), d.live.Load()
+			if frame == nil || frame.W != cfg.W || frame.H != cfg.H {
 				frame = canvas.New(cfg.W, cfg.H)
-				app = apps.New(appName, apps.Env{W: cfg.W, H: cfg.H, Dir: d.dir})
-				if app == nil { // an app that no longer exists
-					app = apps.New("off", apps.Env{})
-				}
 				l.shown = nil
-				last = time.Now() // loading files is not animation time
 			}
-			if version != seen {
-				seen = version
-				colour, _ := strconv.ParseUint(cfg.State.Color[1:], 16, 32)
-				app.Configure(apps.Settings{Color: uint32(colour)})
-			}
-
+			// Capped so that time spent loading a screen's files is not
+			// animated through in one jump.
 			dt := min(time.Since(last).Seconds(), 0.25)
 			last = time.Now()
-			app.Step(dt*cfg.State.Speed, frame)
+			colour, _ := apps.ParseColour(cfg.State.Color)
+			info := show.Draw(director.Input{
+				Now: now, Dt: dt * cfg.State.Speed,
+				Config: live.Config, Hass: live.Hass,
+				Dir: d.dir, Panel: d.id, Pin: cfg.State.Pin, Accent: colour,
+			}, frame)
+			brightness = cfg.State.Brightness
+			if info.Brightness >= 0 {
+				brightness = info.Brightness
+			}
+			d.mu.Lock()
+			d.showing = info
+			d.mu.Unlock()
 			cur = frame.Pack565(cur)
 			dirty = true
 			d.publish(frame)
@@ -362,7 +374,7 @@ func (d *Device) run() {
 				d.mu.Unlock()
 				if l.conn != nil && now.Sub(logAt) >= 10*time.Second {
 					log.Printf("%s: %s %.1f fps, %.0f kbit/s, frames raw/delta/palette %d/%d/%d",
-						d.id, appName, stats.FPS, stats.Kbps, l.kinds[0], l.kinds[1], l.kinds[2])
+						d.id, info.Screen, stats.FPS, stats.Kbps, l.kinds[0], l.kinds[1], l.kinds[2])
 					logAt = now
 					l.kinds = [3]int{}
 				}

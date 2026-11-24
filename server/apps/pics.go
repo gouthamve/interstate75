@@ -1,16 +1,19 @@
 package apps
 
-import "github.com/gouthamve/interstate75/server/canvas"
+import (
+	"errors"
+	"time"
 
-const (
-	picHold = 5.0 // seconds per picture at speed 1
-	picFade = 0.6
+	"github.com/gouthamve/interstate75/server/canvas"
 )
 
-// pics crossfades through the panel's stored pictures in name order. It is
+const picFade = 0.6
+
+// pics crossfades through the screen's stored pictures in name order. It is
 // created again whenever pictures are added or removed.
 type pics struct {
 	env      Env
+	hold     float64 // seconds per picture
 	names    []string
 	index    int
 	current  *canvas.Frame
@@ -18,13 +21,25 @@ type pics struct {
 	elapsed  float64
 }
 
-func newPics(env Env) App {
-	p := &pics{env: env, names: PicNames(env.Dir)}
+type picsSettings struct {
+	Hold time.Duration `yaml:"hold"` // time on each picture; 5s if left out
+}
+
+func (s picsSettings) Check() error {
+	if s.Hold != 0 && s.Hold < time.Second {
+		return errors.New("hold must be at least 1s")
+	}
+	return nil
+}
+
+func newPics(env Env, s picsSettings) App {
+	p := &pics{env: env, names: PicNames(env.Dir), hold: 5}
+	if s.Hold > 0 {
+		p.hold = s.Hold.Seconds()
+	}
 	p.current = p.load(0)
 	return p
 }
-
-func (p *pics) Configure(Settings) {}
 
 // load returns picture i, or a black frame if it cannot be read.
 func (p *pics) load(i int) *canvas.Frame {
@@ -43,7 +58,7 @@ func (p *pics) Step(dt float64, f *canvas.Frame) {
 	}
 	if len(p.names) > 1 {
 		p.elapsed += dt
-		if p.incoming == nil && p.elapsed >= picHold {
+		if p.incoming == nil && p.elapsed >= p.hold {
 			p.index = (p.index + 1) % len(p.names)
 			p.incoming = p.load(p.index)
 			p.elapsed = 0

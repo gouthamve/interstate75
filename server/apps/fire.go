@@ -18,7 +18,7 @@ type fire struct {
 	seed    uint32
 }
 
-func newFire(env Env) App {
+func newFire(env Env, _ none) App {
 	f := &fire{
 		w: env.W, h: env.H,
 		heat: make([]uint8, env.W*(env.H+2)),
@@ -37,8 +37,6 @@ func newFire(env Env) App {
 	}
 	return f
 }
-
-func (f *fire) Configure(Settings) {}
 
 func (f *fire) next() int {
 	f.seed = f.seed*1664525 + 1013904223

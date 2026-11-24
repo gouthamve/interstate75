@@ -22,12 +22,40 @@ func lit(f *canvas.Frame) int {
 	return n
 }
 
+// build makes the named app with no settings.
+func build(t *testing.T, name string, env Env) App {
+	t.Helper()
+	make, err := Parse(name, nil)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return make(env)
+}
+
+func TestSettings(t *testing.T) {
+	if _, err := Parse("clock", []byte("color: \"#00ff00\"")); err != nil {
+		t.Error(err)
+	}
+	for app, settings := range map[string]string{
+		"clock": "colour: red", "fire": "color: \"#00ff00\"", "pics": "hold: 10ms", "nope": "",
+	} {
+		if _, err := Parse(app, []byte(settings)); err == nil {
+			t.Errorf("%s accepted %q", app, settings)
+		}
+	}
+	accent := uint32(0x123456)
+	f := canvas.New(8, 8)
+	build(t, "color", Env{W: 8, H: 8, Accent: &accent}).Step(0, f)
+	if f.Pix[0] != accent {
+		t.Errorf("colour screen drew %06x, want the panel's colour", f.Pix[0])
+	}
+}
+
 func TestEveryAppDrawsAtEverySize(t *testing.T) {
 	for _, size := range [][2]int{{8, 8}, {32, 32}, {64, 32}, {64, 64}, {128, 128}, {256, 64}} {
 		for _, e := range All {
 			env := Env{W: size[0], H: size[1], Dir: t.TempDir()}
-			app, f := e.New(env), canvas.New(env.W, env.H)
-			app.Configure(Settings{Color: 0xFF7A18})
+			app, f := build(t, e.Name, env), canvas.New(env.W, env.H)
 			for range 100 {
 				app.Step(0.05, f)
 			}
@@ -50,8 +78,7 @@ func TestWireCost(t *testing.T) {
 		if err := SaveAnim(env.Dir, gifData); err != nil {
 			t.Fatal(err)
 		}
-		app, f := e.New(env), canvas.New(w, h)
-		app.Configure(Settings{Color: 0xFF7A18})
+		app, f := build(t, e.Name, env), canvas.New(w, h)
 		var prev, cur []uint16
 		total, kinds := 0, map[uint8]int{}
 		for range frames {
@@ -155,10 +182,10 @@ func TestPics(t *testing.T) {
 	}
 
 	// The slideshow holds the first picture, then fades to the next.
-	app, frame := newPics(Env{W: 64, H: 64, Dir: dir}), canvas.New(64, 64)
+	app, frame := newPics(Env{W: 64, H: 64, Dir: dir}, picsSettings{}), canvas.New(64, 64)
 	app.Step(0.1, frame)
 	first := frame.Pix[32*64+4]
-	app.Step(picHold, frame)
+	app.Step(5, frame)
 	app.Step(picFade/2, frame)
 	app.Step(picFade, frame)
 	if first>>16 < 200 || lit(frame) == 0 {

@@ -21,7 +21,7 @@ type rain struct {
 	fade    float64 // brightness lost per second; higher = shorter tails
 }
 
-func newRain(env Env) App {
+func newRain(env Env, _ none) App {
 	r := &rain{
 		w: env.W, h: env.H,
 		lum:   make([]float64, env.W*env.H),
@@ -37,8 +37,6 @@ func newRain(env Env) App {
 	}
 	return r
 }
-
-func (r *rain) Configure(Settings) {}
 
 func (r *rain) respawn(d *drop) {
 	d.x = rand.IntN(r.w)

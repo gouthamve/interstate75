@@ -15,6 +15,7 @@ import (
 func main() {
 	var (
 		dataDir   = flag.String("data", "data", "directory for settings and uploads")
+		config    = flag.String("config", "", "what the panels show (default: config.yaml in the data directory)")
 		httpAddr  = flag.String("http", ":8075", "address of the control page")
 		panelAddr = flag.String("panels", ":7575", "address the boards connect to")
 		fps       = flag.Int("fps", 20, "frames drawn per second, 1-60")
@@ -26,7 +27,7 @@ func main() {
 		log.Fatal("-fps must be between 1 and 60")
 	}
 
-	m, err := device.NewManager(*dataDir, *fps, *update)
+	m, err := device.NewManager(device.Options{Dir: *dataDir, Config: *config, FPS: *fps, Update: *update})
 	if err != nil {
 		log.Fatal(err)
 	}

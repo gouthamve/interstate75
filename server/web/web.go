@@ -14,6 +14,7 @@ import (
 
 	"github.com/gouthamve/interstate75/server/apps"
 	"github.com/gouthamve/interstate75/server/device"
+	"github.com/gouthamve/interstate75/server/director"
 )
 
 //go:embed index.html
@@ -30,7 +31,7 @@ func Handler(m *device.Manager) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(index)
 	})
-	mux.HandleFunc("GET /api/apps", func(w http.ResponseWriter, r *http.Request) { reply(w, apps.All) })
+	mux.HandleFunc("GET /api/shows", s.shows)
 	mux.HandleFunc("GET /api/devices", s.list)
 	mux.HandleFunc("POST /api/devices", s.create)
 	mux.HandleFunc("DELETE /api/devices/{id}", s.device(func(w http.ResponseWriter, r *http.Request, d *device.Device) {
@@ -41,14 +42,55 @@ func Handler(m *device.Manager) http.Handler {
 		reply(w, describe(d))
 	}))
 	mux.HandleFunc("POST /api/devices/{id}/state", s.device(s.update))
-	mux.HandleFunc("POST /api/devices/{id}/gif", s.device(s.gif))
-	mux.HandleFunc("GET /api/devices/{id}/pics", s.device(listPics))
-	mux.HandleFunc("POST /api/devices/{id}/pics", s.device(s.addPic))
-	mux.HandleFunc("DELETE /api/devices/{id}/pics", s.device(s.removePics))
-	mux.HandleFunc("GET /api/devices/{id}/pics/{name}", s.device(s.pic))
-	mux.HandleFunc("DELETE /api/devices/{id}/pics/{name}", s.device(s.removePics))
 	mux.HandleFunc("GET /api/devices/{id}/preview", s.device(preview))
+	mux.HandleFunc("POST /api/screens/{id}/gif", s.screen("gif", s.gif))
+	mux.HandleFunc("GET /api/screens/{id}/pics", s.screen("pics", s.listPics))
+	mux.HandleFunc("POST /api/screens/{id}/pics", s.screen("pics", s.addPic))
+	mux.HandleFunc("DELETE /api/screens/{id}/pics", s.screen("pics", s.removePics))
+	mux.HandleFunc("GET /api/screens/{id}/pics/{name}", s.screen("pics", s.pic))
+	mux.HandleFunc("DELETE /api/screens/{id}/pics/{name}", s.screen("pics", s.removePics))
 	return mux
+}
+
+// show is something a panel can be pinned to.
+type show struct {
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	App      string `json:"app,omitempty"` // for a screen
+	Rotation bool   `json:"rotation"`
+}
+
+// shows lists the rotations and screens in the config file, and what is
+// wrong with the file if it could not be read after a change.
+func (s server) shows(w http.ResponseWriter, r *http.Request) {
+	live, problem := s.m.Live()
+	out := []show{}
+	for _, name := range live.Config.RotationNames() {
+		out = append(out, show{Name: name, Label: name, Rotation: true})
+	}
+	for _, name := range live.Config.ScreenNames() {
+		app := live.Config.Screens[name].App
+		label := name
+		if name == app {
+			label = apps.Label(app)
+		}
+		out = append(out, show{Name: name, Label: label, App: app})
+	}
+	reply(w, map[string]any{"shows": out, "error": problem})
+}
+
+// screen wraps a handler for the uploads of a screen that runs app; the
+// handler is given the screen's name.
+func (s server) screen(app string, h func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		live, _ := s.m.Live()
+		id := r.PathValue("id")
+		if sc := live.Config.Screens[id]; sc == nil || sc.App != app {
+			fail(w, http.StatusNotFound, "no such "+app+" screen")
+			return
+		}
+		h(w, r, id)
+	}
 }
 
 func reply(w http.ResponseWriter, v any) {
@@ -85,11 +127,12 @@ type description struct {
 	Height  int    `json:"height"`
 	Virtual bool   `json:"virtual"`
 	device.Stats
+	Showing director.Info `json:"showing"`
 }
 
 func describe(d *device.Device) description {
 	cfg := d.Config()
-	return description{cfg.State, cfg.ID, cfg.Name, cfg.W, cfg.H, cfg.Virtual, d.Stats()}
+	return description{cfg.State, cfg.ID, cfg.Name, cfg.W, cfg.H, cfg.Virtual, d.Stats(), d.Showing()}
 }
 
 func (s server) list(w http.ResponseWriter, r *http.Request) {
@@ -140,58 +183,57 @@ func upload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	return data, true
 }
 
-func (s server) gif(w http.ResponseWriter, r *http.Request, d *device.Device) {
+func (s server) gif(w http.ResponseWriter, r *http.Request, screen string) {
 	data, ok := upload(w, r)
 	if !ok {
 		return
 	}
-	if err := apps.SaveAnim(d.Dir(), data); err != nil {
+	if err := apps.SaveAnim(s.m.ScreenDir(screen), data); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	d.Update(map[string]any{"effect": "gif"})
-	d.Reload()
-	reply(w, describe(d))
+	s.m.Reload(screen)
+	reply(w, map[string]string{"screen": screen})
 }
 
-func listPics(w http.ResponseWriter, r *http.Request, d *device.Device) {
-	reply(w, map[string]any{"pics": apps.PicNames(d.Dir()), "max": apps.MaxPics})
+func (s server) listPics(w http.ResponseWriter, r *http.Request, screen string) {
+	reply(w, map[string]any{"pics": apps.PicNames(s.m.ScreenDir(screen)), "max": apps.MaxPics})
 }
 
-func (s server) addPic(w http.ResponseWriter, r *http.Request, d *device.Device) {
+func (s server) addPic(w http.ResponseWriter, r *http.Request, screen string) {
 	data, ok := upload(w, r)
 	if !ok {
 		return
 	}
-	if _, err := apps.AddPic(d.Dir(), data); errors.Is(err, apps.ErrFull) {
+	if _, err := apps.AddPic(s.m.ScreenDir(screen), data); errors.Is(err, apps.ErrFull) {
 		fail(w, http.StatusInsufficientStorage, err.Error())
 		return
 	} else if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	d.Reload()
-	listPics(w, r, d)
+	s.m.Reload(screen)
+	s.listPics(w, r, screen)
 }
 
-func (s server) pic(w http.ResponseWriter, r *http.Request, d *device.Device) {
+func (s server) pic(w http.ResponseWriter, r *http.Request, screen string) {
 	name := r.PathValue("name")
 	if !apps.ValidPic(name) {
 		fail(w, http.StatusNotFound, "not found")
 		return
 	}
-	http.ServeFile(w, r, apps.PicPath(d.Dir(), name))
+	http.ServeFile(w, r, apps.PicPath(s.m.ScreenDir(screen), name))
 }
 
-func (s server) removePics(w http.ResponseWriter, r *http.Request, d *device.Device) {
+func (s server) removePics(w http.ResponseWriter, r *http.Request, screen string) {
 	name := r.PathValue("name")
 	if name != "" && !apps.ValidPic(name) {
 		fail(w, http.StatusNotFound, "not found")
 		return
 	}
-	apps.RemovePic(d.Dir(), name)
-	d.Reload()
-	listPics(w, r, d)
+	apps.RemovePic(s.m.ScreenDir(screen), name)
+	s.m.Reload(screen)
+	s.listPics(w, r, screen)
 }
 
 // preview streams the panel's picture over a WebSocket, one binary message

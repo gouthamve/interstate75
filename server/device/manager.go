@@ -18,8 +18,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/gouthamve/interstate75/server/config"
 	"github.com/gouthamve/interstate75/server/proto"
 )
 
@@ -47,10 +49,23 @@ type push struct {
 	at      time.Time
 }
 
+// Options are what a Manager is started with.
+type Options struct {
+	Dir    string // settings and uploads
+	Config string // the config file; config.yaml in Dir if empty
+	FPS    int
+	Update bool // send the firmware to boards running something else
+}
+
 type Manager struct {
 	dir    string
 	fps    int
-	update bool // send the firmware to boards running something else
+	update bool
+	live   atomic.Pointer[Live]
+
+	configPath string
+	configSeen time.Time // the file's time when last read, usable or not
+	configErr  string    // why the file as it is now is not in use
 
 	mu      sync.Mutex
 	devices map[string]*Device
@@ -62,12 +77,25 @@ type Manager struct {
 	firmwareSeen time.Time // the file's time when last read, usable or not
 }
 
-// NewManager loads the known panels from dir and starts drawing for them.
-func NewManager(dir string, fps int, update bool) (*Manager, error) {
-	m := &Manager{dir: dir, fps: fps, update: update, devices: map[string]*Device{}, updated: map[string]push{}}
+// NewManager reads the config file, loads the known panels and starts
+// drawing for them.
+func NewManager(o Options) (*Manager, error) {
+	dir, fps := o.Dir, o.FPS
+	m := &Manager{dir: dir, fps: fps, update: o.Update, configPath: o.Config, devices: map[string]*Device{}, updated: map[string]push{}}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
+	if m.configPath == "" {
+		m.configPath = filepath.Join(dir, "config.yaml")
+	}
+	cfg, err := config.Load(m.configPath)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := os.Stat(m.configPath); err == nil {
+		m.configSeen = info.ModTime()
+	}
+	m.live.Store(&Live{Config: cfg})
 	data, err := os.ReadFile(m.path())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -88,7 +116,10 @@ func NewManager(dir string, fps int, update bool) (*Manager, error) {
 				cfg.State.Speed = 1
 			}
 			cfg.State.Brightness = min(100, max(0, cfg.State.Brightness))
-			m.devices[cfg.ID] = newDevice(cfg, dir, fps)
+			if cfg.State.Effect != "" {
+				cfg.State.Pin, cfg.State.Effect = cfg.State.Effect, ""
+			}
+			m.devices[cfg.ID] = newDevice(cfg, dir, fps, &m.live)
 		}
 	}
 	m.saved = data
@@ -98,9 +129,55 @@ func NewManager(dir string, fps int, update bool) (*Manager, error) {
 				log.Print("saving settings: ", err)
 			}
 			m.loadFirmware()
+			m.loadConfig()
 		}
 	}()
 	return m, nil
+}
+
+// loadConfig picks up a changed config file. A file with mistakes in it is
+// reported and otherwise ignored: the panels carry on with the last good one.
+func (m *Manager) loadConfig() {
+	m.mu.Lock()
+	seen := m.configSeen
+	m.mu.Unlock()
+	info, err := os.Stat(m.configPath)
+	if err != nil || info.ModTime().Equal(seen) {
+		return
+	}
+	cfg, err := config.Load(m.configPath)
+	problem := ""
+	if err != nil {
+		problem = err.Error()
+		log.Print("config not loaded: ", err)
+	} else {
+		m.live.Store(&Live{Config: cfg, Hass: m.live.Load().Hass})
+		log.Printf("config loaded from %s", m.configPath)
+	}
+	m.mu.Lock()
+	m.configSeen, m.configErr = info.ModTime(), problem
+	m.mu.Unlock()
+}
+
+// Live returns the config in use and, when the file has since been changed
+// into something unusable, what is wrong with it.
+func (m *Manager) Live() (*Live, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.live.Load(), m.configErr
+}
+
+// ScreenDir is where a screen's uploads are kept.
+func (m *Manager) ScreenDir(screen string) string {
+	return filepath.Join(m.dir, "screens", screen)
+}
+
+// Reload makes a screen start again on every panel, to pick up changed
+// uploads.
+func (m *Manager) Reload(screen string) {
+	for _, d := range m.List() {
+		d.send(event{kind: evReload, screen: screen})
+	}
 }
 
 // WatchFirmware makes the image at path the firmware that boards should
@@ -225,15 +302,15 @@ func (m *Manager) AddVirtual(name string, w, h int) (*Device, error) {
 	suffix := make([]byte, 4)
 	rand.Read(suffix)
 	cfg := Config{ID: "v" + hex.EncodeToString(suffix), Name: name, W: w, H: h, Virtual: true, State: defaultState}
-	d := newDevice(cfg, m.dir, m.fps)
+	d := newDevice(cfg, m.dir, m.fps, &m.live)
 	m.mu.Lock()
 	m.devices[cfg.ID] = d
 	m.mu.Unlock()
 	return d, nil
 }
 
-// Remove forgets a panel and deletes its uploads. A board that is still
-// running will be added again when it reconnects.
+// Remove forgets a panel. A board that is still running will be added
+// again when it reconnects.
 func (m *Manager) Remove(id string) {
 	m.mu.Lock()
 	d := m.devices[id]
@@ -241,7 +318,6 @@ func (m *Manager) Remove(id string) {
 	m.mu.Unlock()
 	if d != nil {
 		d.stop()
-		os.RemoveAll(d.dir)
 	}
 }
 
@@ -291,23 +367,23 @@ func (m *Manager) handle(conn net.Conn) {
 	d := m.devices[hello.ID]
 	if d == nil {
 		cfg := Config{ID: hello.ID, Name: fmt.Sprintf("Panel %s", hello.ID[max(0, len(hello.ID)-4):]), W: hello.W, H: hello.H, State: defaultState}
-		d = newDevice(cfg, m.dir, m.fps)
+		d = newDevice(cfg, m.dir, m.fps, &m.live)
 		m.devices[hello.ID] = d
 		log.Printf("%s: new %dx%d panel", hello.ID, hello.W, hello.H)
 	}
 	m.mu.Unlock()
 	d.greet(hello)
-	d.send(event{evAttach, conn})
+	d.send(event{kind: evAttach, conn: conn})
 
 	for {
 		conn.SetReadDeadline(time.Now().Add(ackTimeout))
 		h, _, err := proto.ReadMsg(conn, 64)
 		if err != nil {
-			d.send(event{evDetach, conn})
+			d.send(event{kind: evDetach, conn: conn})
 			return
 		}
 		if h.Type == proto.MsgAck {
-			d.send(event{evAck, conn})
+			d.send(event{kind: evAck, conn: conn})
 		}
 	}
 }

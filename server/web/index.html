@@ -121,6 +121,12 @@
   .thumb img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border-radius: 8px; background: #000; }
   .icon.text { display: grid; place-items: center; font: 600 12px ui-monospace, Menlo, monospace; color: var(--muted); }
   main[data-empty] section:not(#panels) { display: none; }
+  section[hidden] { display: none; }
+  #showing { font-size: 13px; color: var(--muted); margin: 6px 0 0; text-align: center; }
+  #configError { border-color: #7a2c2c; color: #ff9a9a; font-size: 14px; overflow-wrap: anywhere; }
+  #configError h2 { color: #ff9a9a; }
+  .upload select { flex: none; max-width: 40%; }
+  .upload select[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -146,12 +152,20 @@
     </form>
     <p class="note" id="empty">No panels yet. A board appears here when it first connects; use + to add a preview panel that exists only on this page.</p>
     <canvas id="screen" width="64" height="64"></canvas>
+    <p id="showing"></p>
     <p id="link"></p>
+  </section>
+
+  <section id="configError" hidden>
+    <h2>Config file not loaded</h2>
+    <span id="configErrorText"></span>
+    <p class="note">The panels are still using the last version that worked.</p>
   </section>
 
   <section>
     <h2>Display</h2>
     <div class="effects" id="effects"></div>
+    <p class="note">Auto follows the schedule in the config file. Anything else stays until you change it.</p>
   </section>
 
   <section>
@@ -163,19 +177,21 @@
     <div class="swatches" id="swatches"></div>
   </section>
 
-  <section>
+  <section id="gifSection">
     <h2>GIF</h2>
     <div class="upload">
+      <select id="gifScreen" aria-label="GIF screen" hidden></select>
       <label id="gifLabel">Choose file<input type="file" id="gifFile" accept="image/gif,image/*"></label>
       <span id="gifStatus" role="status">Any GIF or image. It is resized to fit the panel.</span>
     </div>
   </section>
 
-  <section>
+  <section id="picsSection">
     <h2>Photos <output id="picsCount"></output></h2>
     <div class="upload">
+      <select id="picsScreen" aria-label="Photo screen" hidden></select>
       <label id="picsLabel">Add photos<input type="file" id="picsFile" accept="image/*" multiple></label>
-      <span id="picsStatus" role="status">Shown in turn, 5 seconds each at 1.0× speed.</span>
+      <span id="picsStatus" role="status">Shown in turn.</span>
     </div>
     <div class="thumbs" id="thumbs"></div>
     <button type="button" class="text-button" id="picsClear" hidden>Remove all</button>
@@ -198,16 +214,21 @@ const $ = (id) => document.getElementById(id);
 const statusEl = $("status"), picker = $("picker"), hex = $("hex");
 const brightness = $("brightness"), speed = $("speed"), deviceSelect = $("device");
 const PRESETS = ["#ffffff", "#ffb46b", "#ff3b30", "#ff2d95", "#a45bff", "#2f6bff", "#00d1c1", "#3ddc5a"];
-const SETTINGS = ["effect", "speed", "brightness", "color"];
+const SETTINGS = ["pin", "speed", "brightness", "color"];
+const WHY = { pinned: "picked here", schedule: "scheduled", default: "the panel's default", urgent: "urgent", notice: "a notice", nothing: "nothing to show" };
 
 let devices = [];     // every panel the server knows, as last fetched
 let current = null;   // id of the panel being controlled
-let state = { effect: "fire", speed: 1, brightness: 50, color: "#ff7a18" };
+let state = { pin: "fire", speed: 1, brightness: 50, color: "#ff7a18" };
+let shows = [];       // rotations and screens in the config file
+let showsSeen = "";
 let pending = null;   // changes not yet sent
 let sending = false;
 let effectButtons = [];
 
 const api = (path) => "/api/devices/" + current + path;
+const gifApi = () => "/api/screens/" + $("gifScreen").value + "/gif";
+const picsApi = (name) => "/api/screens/" + $("picsScreen").value + "/pics" + (name ? "/" + name : "");
 function setStatus(text, cls) { statusEl.textContent = text; statusEl.className = cls || ""; }
 
 function fillTrack(el) {
@@ -215,7 +236,7 @@ function fillTrack(el) {
 }
 
 function render() {
-  for (const b of effectButtons) b.setAttribute("aria-pressed", b.dataset.effect === state.effect);
+  for (const b of effectButtons) b.setAttribute("aria-pressed", b.dataset.pin === state.pin);
   document.documentElement.style.setProperty("--picked", state.color);
   picker.value = state.color;
   if (document.activeElement !== hex) hex.value = state.color;
@@ -229,7 +250,14 @@ function render() {
 
 function renderLink() {
   const d = devices.find((d) => d.id === current);
-  if (!d) { $("link").textContent = ""; return; }
+  if (!d) { $("link").textContent = $("showing").textContent = ""; return; }
+  const now = d.showing || {};
+  const label = (name) => (shows.find((s) => s.name === name) || { label: name }).label;
+  let text = now.screen ? "Showing " + label(now.screen) : "Showing nothing";
+  if (now.target && now.target !== now.screen && now.why !== "urgent") text += " from " + label(now.target);
+  if (now.why && now.why !== "nothing") text += " (" + (WHY[now.why] || now.why) + ")";
+  if (now.over && now.over.length) text += " under " + now.over.map(label).join(", ");
+  $("showing").textContent = text;
   const size = d.width + "×" + d.height;
   if (d.virtual) $("link").textContent = size + " preview panel";
   else if (d.connected) $("link").textContent = size + " · board connected · " + d.fps.toFixed(1) + " fps · " + Math.round(d.kbps) + " kbit/s";
@@ -313,9 +341,6 @@ function select(id) {
   adopt(d);
   render();
   renderLink();
-  setGifStatus("Any GIF or image. It is resized to fit the panel.");
-  setPicsStatus("Shown in turn, 5 seconds each at 1.0× speed.");
-  loadPics();
   watch();
 }
 
@@ -342,7 +367,7 @@ $("rename").addEventListener("click", async () => {
 });
 $("remove").addEventListener("click", async () => {
   const d = devices.find((d) => d.id === current);
-  if (!d || !confirm("Remove " + d.name + " with its GIF and photos?" + (d.virtual ? "" : " A board that is still running will reappear with default settings."))) return;
+  if (!d || !confirm("Remove " + d.name + "?" + (d.virtual ? "" : " A board that is still running will reappear with default settings."))) return;
   await fetch("/api/devices/" + current, { method: "DELETE" });
   current = null;
   loadDevices();
@@ -376,22 +401,59 @@ function watch() {
 
 // ---- Settings ----
 
-function buildEffects(apps) {
-  effectButtons = apps.map((app) => {
+function buildEffects() {
+  const auto = { name: "", label: "Auto", icon: "AUTO" };
+  effectButtons = [auto, ...shows].map((show) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.dataset.effect = app.name;
+    b.dataset.pin = show.name;
     b.setAttribute("aria-pressed", "false");
     const icon = document.createElement("span");
-    icon.className = "icon " + (["fire", "rain", "color"].includes(app.name) ? app.name : "text");
-    if (icon.classList.contains("text")) icon.textContent = app.label.slice(0, 3).toUpperCase();
-    b.append(icon, app.label);
-    b.addEventListener("click", () => change({ effect: app.name }));
+    icon.className = "icon " + (["fire", "rain", "color"].includes(show.app) ? show.app : "text");
+    if (icon.classList.contains("text")) icon.textContent = show.icon || (show.rotation ? "↻" : show.label.slice(0, 3).toUpperCase());
+    b.append(icon, show.label);
+    b.addEventListener("click", () => change({ pin: show.name }));
     return b;
   });
   $("effects").replaceChildren(...effectButtons);
   render();
 }
+
+// The screens of one app that take uploads: the section is hidden when there
+// are none, and offers a choice when there are several.
+function fillScreens(app, section, select) {
+  const screens = shows.filter((s) => s.app === app);
+  const before = select.value;
+  select.replaceChildren(...screens.map((s) => {
+    const o = document.createElement("option");
+    o.value = s.name;
+    o.textContent = s.name;
+    return o;
+  }));
+  if (screens.some((s) => s.name === before)) select.value = before;
+  select.hidden = screens.length < 2;
+  section.hidden = !screens.length;
+  return select.value !== before;
+}
+
+async function loadShows() {
+  let body;
+  try {
+    const res = await fetch("/api/shows", { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) throw new Error(res.status);
+    body = await res.json();
+  } catch (e) { return; }
+  $("configError").hidden = !body.error;
+  $("configErrorText").textContent = body.error || "";
+  const seen = JSON.stringify(body.shows);
+  if (seen === showsSeen) return;
+  showsSeen = seen;
+  shows = body.shows;
+  buildEffects();
+  fillScreens("gif", $("gifSection"), $("gifScreen"));
+  if (fillScreens("pics", $("picsSection"), $("picsScreen"))) loadPics();
+}
+$("picsScreen").addEventListener("change", loadPics);
 
 picker.addEventListener("input", () => change({ color: picker.value.toLowerCase() }));
 hex.addEventListener("input", () => {
@@ -433,7 +495,7 @@ async function prepare(file) {
 
 async function post(path, body) {
   let res;
-  try { res = await fetch(api(path), { method: "POST", body, signal: AbortSignal.timeout(120000) }); }
+  try { res = await fetch(path, { method: "POST", body, signal: AbortSignal.timeout(120000) }); }
   catch (e) { throw new Error("Upload failed. Check the connection and try again."); }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Server refused the upload (" + res.status + ")");
   return res.json();
@@ -450,9 +512,9 @@ $("gifFile").addEventListener("change", async (event) => {
     setGifStatus("Uploading…");
     let body;
     try { body = await prepare(file); } catch (e) { throw new Error("Could not read that file."); }
-    pending = null;
-    adopt(await post("/gif", body));
-    render();
+    const screen = $("gifScreen").value;
+    await post(gifApi(), body);
+    change({ pin: screen });
     setGifStatus("Playing " + file.name);
   } catch (e) {
     setGifStatus(e.message, true);
@@ -464,13 +526,13 @@ let pics = [];
 function setPicsStatus(text, bad) { $("picsStatus").textContent = text; $("picsStatus").className = bad ? "bad" : ""; }
 
 async function picsRequest(method, name) {
-  const res = await fetch(api("/pics" + (name ? "/" + name : "")), { method, signal: AbortSignal.timeout(20000) });
+  if (!$("picsScreen").value) return [];
+  const res = await fetch(picsApi(name), { method, signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error("Server refused the request (" + res.status + ")");
   return (await res.json()).pics;
 }
 
 function renderPics() {
-  const id = current;
   $("picsCount").textContent = pics.length ? pics.length : "";
   $("picsClear").hidden = pics.length < 2;
   $("thumbs").replaceChildren(...pics.map((name, n) => {
@@ -479,7 +541,7 @@ function renderPics() {
     const img = document.createElement("img");
     img.loading = "lazy";
     img.alt = "Photo " + (n + 1);
-    img.src = "/api/devices/" + id + "/pics/" + name;
+    img.src = picsApi(name);
     const del = document.createElement("button");
     del.type = "button";
     del.textContent = "×";
@@ -494,29 +556,30 @@ function renderPics() {
 }
 
 async function loadPics() {
-  const id = current;
+  const screen = $("picsScreen").value;
   try {
     const list = await picsRequest("GET");
-    if (id === current) { pics = list; renderPics(); }
+    if (screen === $("picsScreen").value) { pics = list; renderPics(); }
   } catch (e) {}
 }
 
 $("picsFile").addEventListener("change", async (event) => {
   const files = [...event.target.files];
   event.target.value = "";
-  if (!files.length || !current) return;
+  if (!files.length) return;
+  const screen = $("picsScreen").value;
   $("picsLabel").setAttribute("aria-disabled", "true");
   let added = 0, unreadable = 0, failure = null;
   for (const file of files) {
     setPicsStatus("Adding " + (added + unreadable + 1) + " of " + files.length + "…");
     let body;
     try { body = await prepare(file); } catch (e) { unreadable++; continue; }
-    try { pics = (await post("/pics", body)).pics; added++; }
+    try { pics = (await post("/api/screens/" + screen + "/pics", body)).pics; added++; }
     catch (e) { failure = e.message; break; }
   }
   $("picsLabel").removeAttribute("aria-disabled");
   renderPics();
-  if (added) change({ effect: "pics" });
+  if (added) change({ pin: screen });
   const summary = added + (added === 1 ? " photo added." : " photos added.");
   if (failure) setPicsStatus((added ? summary + " " : "") + failure, true);
   else if (unreadable) setPicsStatus(summary + " " + unreadable + " could not be read.", true);
@@ -540,14 +603,14 @@ $("picsClear").addEventListener("click", async () => {
 
 try { current = localStorage.getItem("panel") || null; } catch (e) {}
 (async () => {
-  try { buildEffects(await (await fetch("/api/apps")).json()); } catch (e) {}
+  await loadShows();
   const remembered = current;
   current = null;
   await loadDevices();
   if (remembered && devices.some((d) => d.id === remembered) && remembered !== current) select(remembered);
-  setInterval(() => { if (!document.hidden) loadDevices(); }, 2000);
+  setInterval(() => { if (!document.hidden) { loadShows(); loadDevices(); } }, 2000);
 })();
-document.addEventListener("visibilitychange", () => { if (!document.hidden) loadDevices(); watch(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadShows(); loadDevices(); } watch(); });
 </script>
 </body>
 </html>

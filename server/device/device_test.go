@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func (p *panel) frame() proto.Header {
 
 func start(t *testing.T, update bool) (*Manager, string) {
 	t.Helper()
-	m, err := NewManager(t.TempDir(), 50, update)
+	m, err := NewManager(Options{Dir: t.TempDir(), FPS: 50, Update: update})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestStream(t *testing.T) {
 	}
 
 	// A solid colour arrives exactly, at the chosen brightness.
-	if err := d.Update(map[string]any{"effect": "color", "color": "#ff8000", "brightness": 40.0}); err != nil {
+	if err := d.Update(map[string]any{"pin": "color", "color": "#ff8000", "brightness": 40.0}); err != nil {
 		t.Fatal(err)
 	}
 	want := make([]uint16, 64*32)
@@ -116,8 +117,11 @@ func TestStream(t *testing.T) {
 		t.Errorf("after brightness change: type %#x brightness %d", h.Type, h.A)
 	}
 
-	if err := d.Update(map[string]any{"effect": "nope"}); err == nil {
-		t.Error("unknown effect accepted")
+	if err := d.Update(map[string]any{"pin": "nope"}); err == nil {
+		t.Error("a pin that names nothing was accepted")
+	}
+	if info := d.Showing(); info.Screen != "color" || info.Why != "pinned" {
+		t.Errorf("showing %+v", info)
 	}
 	if err := d.Update(map[string]any{"speed": 2.0, "color": "red"}); err == nil || d.Config().State.Speed != 1 {
 		t.Error("a bad value did not leave the settings alone")
@@ -129,7 +133,7 @@ func TestBackpressure(t *testing.T) {
 	m, addr := start(t, false)
 	p := connect(t, addr, proto.Hello{ID: "slow", W: 64, H: 64})
 	p.frame()
-	m.Get("slow").Update(map[string]any{"effect": "bench"})
+	m.Get("slow").Update(map[string]any{"pin": "bench"})
 
 	time.Sleep(500 * time.Millisecond) // 25 frames drawn, none acknowledged
 	got := 0
@@ -169,7 +173,7 @@ func TestReconnectReplaces(t *testing.T) {
 
 func TestSettingsPersist(t *testing.T) {
 	dir := t.TempDir()
-	m, err := NewManager(dir, 20, false)
+	m, err := NewManager(Options{Dir: dir, FPS: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,16 +181,16 @@ func TestSettingsPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.Update(map[string]any{"effect": "rain", "speed": 2.5})
+	d.Update(map[string]any{"pin": "rain", "speed": 2.5})
 	if err := m.Save(); err != nil {
 		t.Fatal(err)
 	}
-	again, err := NewManager(dir, 20, false)
+	again, err := NewManager(Options{Dir: dir, FPS: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := again.Get(d.ID()).Config()
-	if cfg.Name != "Desk" || cfg.W != 128 || !cfg.Virtual || cfg.State.Effect != "rain" || cfg.State.Speed != 2.5 {
+	if cfg.Name != "Desk" || cfg.W != 128 || !cfg.Virtual || cfg.State.Pin != "rain" || cfg.State.Speed != 2.5 {
 		t.Errorf("reloaded %+v", cfg)
 	}
 	if _, err := m.AddVirtual("Huge", 4096, 4096); err == nil {
@@ -242,7 +246,7 @@ func TestFirmwarePush(t *testing.T) {
 	for {
 		current.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		if _, _, err := proto.ReadMsg(current.conn, 1<<20); err != nil {
-			if !errors.Is(err, io.EOF) {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
 				t.Fatalf("waiting to be disconnected: %v", err)
 			}
 			break
@@ -257,5 +261,74 @@ func TestFirmwarePush(t *testing.T) {
 
 	if _, err := firmwareVersion([]byte("not firmware")); err == nil {
 		t.Error("a file with no version was accepted")
+	}
+}
+
+// Settings saved before pins existed name the screen as "effect".
+func TestOldSettings(t *testing.T) {
+	dir := t.TempDir()
+	old := `[{"id":"old","name":"Old","width":64,"height":64,"state":{"effect":"rain","speed":1,"brightness":50,"color":"#ff7a18"}}]`
+	if err := os.WriteFile(filepath.Join(dir, "devices.json"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(Options{Dir: dir, FPS: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := m.Get("old").Config().State; state.Pin != "rain" || state.Effect != "" {
+		t.Errorf("state %+v", state)
+	}
+}
+
+// The config file is read again when it changes, and a broken one is
+// reported without replacing the one in use.
+func TestConfigReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "my.yaml")
+	write := func(text string, age time.Duration) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(path, time.Now(), time.Now().Add(age))
+	}
+	write("screens: {red: {app: color, color: \"#ff0000\"}}\npanels: {p1: {default: red}}\n", 0)
+	m, err := NewManager(Options{Dir: dir, Config: path, FPS: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go m.Serve(l)
+	p := connect(t, l.Addr().String(), proto.Hello{ID: "p1", W: 8, H: 8})
+	p.frame()
+	m.Get("p1").Update(map[string]any{"pin": ""})
+	until := func(colour uint16) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); p.fb[0] != colour; p.frame() {
+			if time.Now().After(deadline) {
+				t.Fatalf("panel shows %04x, want %04x", p.fb[0], colour)
+			}
+		}
+	}
+	until(0xF800)
+
+	write("screens: {red: {app: color, color: \"#0000ff\"}}\npanels: {p1: {default: red}}\n", time.Minute)
+	m.loadConfig()
+	if _, problem := m.Live(); problem != "" {
+		t.Fatal(problem)
+	}
+	until(0x001F)
+
+	write("screens: {red: {app: nonsense}}\n", 2*time.Minute)
+	m.loadConfig()
+	if live, problem := m.Live(); problem == "" || live.Config.Screens["red"].App != "color" {
+		t.Errorf("after a bad file: problem %q", problem)
+	}
+	if _, err := NewManager(Options{Dir: t.TempDir(), Config: path, FPS: 20}); err == nil {
+		t.Error("started with a config file that is wrong")
 	}
 }
