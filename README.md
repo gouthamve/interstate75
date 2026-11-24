@@ -32,6 +32,7 @@ screens:
   family:  {app: pics, hold: 10s}
   playing: {app: nowplaying, entity: media_player.living_room}
   leave:   {app: leave, calendar: calendar.personal, travel: sensor.commute, urgent: overlay}
+  trams:   {app: departures, entity: sensor.my_stop_departures, eager: true, urgent: overlay}
 
 rotations:
   morning:
@@ -46,7 +47,7 @@ panels:
   e1a2:
     default: evening
     schedule:
-      - {at: "07:00-09:30", days: mon-fri, show: morning}
+      - {at: "07:00-09:30", days: mon-fri, show: morning, watch: [trams]}
       - {at: "23:00-07:00", show: off, brightness: 10}
     watch: [leave]
 ```
@@ -62,13 +63,14 @@ panels:
 | `pics` | Uploaded photos in turn | `hold` (time on each, default `5s`) |
 | `nowplaying` | Album art, title and artist while a media player is playing; nothing otherwise | `entity` (required), `text: false` to show the art alone |
 | `leave` | A countdown to when to set off for the next calendar event | `calendar` (required), `lead` (how long before the start to leave, default `10m`), `travel` (a sensor giving the journey in minutes, added to `lead`), `notice` (how long before leaving it appears, default `1h`), `located: true` (only events with a location), `color` |
+| `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (required: a departures sensor, or a list of them), `within` (how far ahead to look, default `1h`) |
 | `bench` | Noise, for measuring the link | |
 
 Screens without a `color` use the one picked on the control page. Uploads belong to a screen and are kept in `data/screens/<name>/`, so two `pics` screens are two albums.
 
 **Rotations** show screens in turn, each for its `for` (default `30s`). A screen with nothing to show, such as `nowplaying` when nothing is playing, is skipped, and gives up the rest of its turn if it runs out part way through.
 
-**Panels** are listed by id (shown under the preview on the control page). `default` is the rotation or screen to show; `schedule` entries override it by time and day, the first match winning, and can also set `brightness`. A range that ends before it starts runs past midnight and belongs to the day it starts on. `watch` lists screens that are not part of the rotation but are kept running and appear when they turn urgent.
+**Panels** are listed by id (shown under the preview on the control page). `default` is the rotation or screen to show; `schedule` entries override it by time and day, the first match winning, and can also set `brightness`. A range that ends before it starts runs past midnight and belongs to the day it starts on. `watch` lists screens that are not part of the rotation but are kept running and appear when they turn urgent. A schedule entry can have a `watch` of its own, which is added to the panel's while the entry applies.
 
 What a panel shows is decided in this order:
 
@@ -78,7 +80,9 @@ What a panel shows is decided in this order:
 4. The first matching `schedule` entry.
 5. `default`.
 
-So `leave` above stays out of the way until an hour before it is time to set off, never appears in the rotation because it is only watched, and puts `LEAVE NOW` along the bottom of the panel from the moment to leave until the event starts. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to `watch`.
+So `leave` above stays out of the way until an hour before it is time to set off, never appears in the rotation because it is only watched, and puts `LEAVE NOW` along the bottom of the panel from the moment to leave until the event starts. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to `watch`. `trams` is eager and watched only by the morning entry, so on weekday mornings the next departures sit along the bottom of whatever is showing.
+
+`departures` reads the sensors of the [Berlin transport integration](https://github.com/vas3k/home-assistant-berlin-transport), one for each stop; pick the lines and directions there. It counts the minutes itself, and leaves out departures that are cancelled or closer than the stop's walking time.
 
 ### Home Assistant
 

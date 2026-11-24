@@ -70,12 +70,14 @@ type Panel struct {
 }
 
 // Entry is one line of a schedule: when At and Days match, the panel shows
-// Show at Brightness. Either may be left out to keep what it had.
+// Show at Brightness, and watches Watch as well as the panel's own list.
+// Any of them may be left out to keep what the panel had.
 type Entry struct {
-	At         Span   `yaml:"at"`
-	Days       Days   `yaml:"days"`
-	Show       string `yaml:"show"`
-	Brightness *int   `yaml:"brightness"`
+	At         Span     `yaml:"at"`
+	Days       Days     `yaml:"days"`
+	Show       string   `yaml:"show"`
+	Brightness *int     `yaml:"brightness"`
+	Watch      []string `yaml:"watch"`
 }
 
 // Span is a time of day range such as "07:00-09:30"; one that ends before
@@ -274,8 +276,13 @@ func Parse(data []byte, dir string) (*Config, error) {
 			if e.Show != "" && !c.Has(e.Show) {
 				return nil, fmt.Errorf("panel %s: schedule: there is no screen or rotation called %q", id, e.Show)
 			}
-			if e.Show == "" && e.Brightness == nil {
-				return nil, fmt.Errorf("panel %s: a schedule entry sets neither show nor brightness", id)
+			if e.Show == "" && e.Brightness == nil && len(e.Watch) == 0 {
+				return nil, fmt.Errorf("panel %s: a schedule entry sets none of show, brightness and watch", id)
+			}
+			for _, w := range e.Watch {
+				if c.Screens[w] == nil {
+					return nil, fmt.Errorf("panel %s: schedule: watch: there is no screen called %q", id, w)
+				}
 			}
 			if e.Brightness != nil && (*e.Brightness < 0 || *e.Brightness > 100) {
 				return nil, fmt.Errorf("panel %s: brightness must be between 0 and 100", id)

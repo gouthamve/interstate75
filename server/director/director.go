@@ -121,10 +121,13 @@ func (d *Director) Draw(in Input, f *canvas.Frame) Info {
 		panel = &config.Panel{}
 	}
 	info.Target, info.Why = panel.Default, "default"
-	gotShow := false
+	gotShow, watch := false, panel.Watch
 	for _, e := range panel.Schedule {
 		if !e.Matches(in.Now) {
 			continue
+		}
+		if len(e.Watch) > 0 {
+			watch = append(watch[:len(watch):len(watch)], e.Watch...)
 		}
 		if e.Show != "" && !gotShow {
 			info.Target, info.Why, gotShow = e.Show, "schedule", true
@@ -159,7 +162,7 @@ func (d *Director) Draw(in Input, f *canvas.Frame) Info {
 			urgent = append(urgent, s)
 		}
 	}
-	for _, name := range panel.Watch {
+	for _, name := range watch {
 		consider(name)
 	}
 	for _, item := range items {

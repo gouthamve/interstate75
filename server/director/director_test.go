@@ -192,6 +192,17 @@ func TestUrgent(t *testing.T) {
 	}
 	*w.status["banner"] = apps.Hidden
 
+	// A schedule entry can watch more screens while it applies.
+	w.cfg.Panels["p"].Schedule = []config.Entry{{At: config.Span{From: 13 * 60, To: 14 * 60}, Watch: []string{"late"}}}
+	w.screen("late", 5, true)
+	*w.status["late"] = apps.Urgent
+	w.after(time.Second, "base", "default")
+	w.after(time.Hour, "late", "urgent")
+	if len(w.cfg.Panels["p"].Watch) != 3 {
+		t.Error("the panel's watch list was changed")
+	}
+	w.after(time.Hour, "base", "default")
+
 	// An eager screen takes over as soon as it has anything to show.
 	*w.status["music"] = apps.Normal
 	w.after(time.Second, "music", "urgent")

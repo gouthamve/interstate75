@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ func lit(f *canvas.Frame) int {
 var required = map[string]string{
 	"nowplaying": "entity: media_player.hifi",
 	"leave":      "calendar: calendar.home",
+	"departures": "entity: sensor.stop",
 }
 
 // build makes the named app with as few settings as it accepts, in a house
@@ -65,9 +67,19 @@ func newHouse() *house {
 		}
 	}
 	return &house{
-		entities: map[string]Entity{"media_player.hifi": {State: "playing", Attrs: map[string]any{
-			"media_title": "Pyramid Song", "media_artist": "Radiohead", "entity_picture": "/art",
-		}}},
+		entities: map[string]Entity{
+			"media_player.hifi": {State: "playing", Attrs: map[string]any{
+				"media_title": "Pyramid Song", "media_artist": "Radiohead", "entity_picture": "/art",
+			}},
+			"sensor.stop": stop(
+				leaving("M10", "S+U Warschauer Str.", "#D82020", -time.Minute), // gone
+				leaving("M10", "S+U Warschauer Str.", "#D82020", 3*time.Minute+10*time.Second),
+				leaving("S7", "S Ahrensfelde (Berlin)", "#008D4F", 8*time.Minute),
+				leaving("M10", "S+U Hauptbahnhof", "#D82020", 12*time.Minute),
+				leaving("S7", "S Potsdam Hbf", "#008D4F", 28*time.Minute),
+				leaving("S5", "S Strausberg Nord", "#008D4F", 90*time.Minute), // too far off
+			),
+		},
 		images: map[string]image.Image{"/art": art},
 		events: map[string][]Event{"calendar.home": {
 			{Start: testNow.Add(-24 * time.Hour), AllDay: true, Summary: "Holiday"},
@@ -396,5 +408,100 @@ func TestPics(t *testing.T) {
 	}
 	if _, err := AddPic(dir, []byte("junk")); err == nil {
 		t.Error("junk accepted as a picture")
+	}
+}
+
+// leaving is a departure as the Berlin transport integration lists it.
+func leaving(line, direction, colour string, in time.Duration) map[string]any {
+	return map[string]any{
+		"line_name": line, "direction": direction, "color": colour, "text_color": nil,
+		"timestamp": testNow.Add(in).In(time.FixedZone("CET", 3600)).Format("2006-01-02T15:04:05.000000-07:00"),
+		"cancelled": false, "walking_time": 1.0,
+	}
+}
+
+func stop(departures ...any) Entity {
+	return Entity{State: "Next M10 at 14:53", Attrs: map[string]any{"departures": departures}}
+}
+
+func TestDepartures(t *testing.T) {
+	h := newHouse()
+	now := testNow
+	env := Env{W: 64, H: 64, Hass: h, Now: func() time.Time { return now }}
+	app := build(t, "departures", env).(*departures)
+
+	var got []string
+	for _, dep := range app.coming() {
+		got = append(got, dep.line+" "+app.minutes(dep))
+	}
+	if want := "M10 3, S7 8, M10 12, S7 28"; strings.Join(got, ", ") != want {
+		t.Errorf("coming: %s, want %s", strings.Join(got, ", "), want)
+	}
+	f := canvas.New(64, 64)
+	app.Step(0.05, f)
+	snapshot(t, "departures", f)
+	if f.Pix[12*64] != 0xD82020 || f.Pix[22*64] != 0x008D4F { // four rows, centred
+		t.Errorf("board: first rows start %06x and %06x", f.Pix[12*64], f.Pix[22*64])
+	}
+	for _, size := range [][2]int{{128, 64}, {64, 32}, {32, 32}} {
+		env.W, env.H = size[0], size[1]
+		f := canvas.New(env.W, env.H)
+		build(t, "departures", env).Step(0.05, f)
+		snapshot(t, fmt.Sprintf("departures-%dx%d", env.W, env.H), f)
+	}
+
+	// As an overlay it only adds a strip along the bottom.
+	env.W, env.H, env.Overlay = 64, 64, true
+	for _, w := range []int{64, 128, 32} {
+		env.W = w
+		f := canvas.New(w, 64)
+		f.Fill(0x0000FF)
+		build(t, "departures", env).Step(0.05, f)
+		snapshot(t, fmt.Sprintf("departures-overlay-%d", w), f)
+		red := 0
+		for i, c := range f.Pix {
+			if i < (64-BannerH)*w && c != 0x0000FF {
+				t.Fatalf("width %d: the overlay drew above its strip", w)
+			}
+			if c == 0xD82020 {
+				red++
+			}
+		}
+		if red == 0 {
+			t.Errorf("width %d: no M10 in the strip", w)
+		}
+	}
+
+	// A tram that cannot be walked to in time is left out, and so is a
+	// cancelled one; with nothing left there is nothing to show.
+	now = testNow.Add(2*time.Minute + 30*time.Second)
+	if next := app.coming()[0]; next.line != "S7" {
+		t.Errorf("next is %s, want the S7", next.line)
+	}
+	cancelled := leaving("U8", "Wittenau", "#2864A6", 5*time.Minute)
+	cancelled["cancelled"] = true
+	h.entities["sensor.stop"] = stop(cancelled, "nonsense", map[string]any{"line_name": "U8"})
+	if StatusOf(app) != Hidden {
+		t.Error("showing departures when there are none")
+	}
+	env.Overlay = false
+	build(t, "departures", env).Step(0.05, canvas.New(64, 64))
+	delete(h.entities, "sensor.stop")
+	if StatusOf(app) != Hidden {
+		t.Error("showing departures of a sensor that is not there")
+	}
+
+	// Several stops are merged in order of time.
+	h.entities["sensor.stop"] = stop(leaving("M10", "Hbf", "#D82020", 9*time.Minute))
+	h.entities["sensor.sbahn"] = stop(leaving("S7", "Potsdam", "#008D4F", 4*time.Minute))
+	make, err := Parse("departures", []byte("entity: [sensor.stop, sensor.sbahn]\nwithin: 5m"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list := make(env).(*departures).coming(); len(list) != 1 || list[0].line != "S7" {
+		t.Errorf("two stops within 5m: %+v", list)
+	}
+	if _, err := Parse("departures", nil); err == nil {
+		t.Error("departures without a sensor was accepted")
 	}
 }
