@@ -1,0 +1,41 @@
+// i75d renders the pictures for LED matrix panels and streams them to the
+// boards that drive them.
+package main
+
+import (
+	"flag"
+	"log"
+	"net"
+	"net/http"
+
+	"github.com/gouthamve/interstate75/client"
+	"github.com/gouthamve/interstate75/server/device"
+	"github.com/gouthamve/interstate75/server/web"
+)
+
+func main() {
+	var (
+		dataDir   = flag.String("data", "data", "directory for settings and uploads")
+		httpAddr  = flag.String("http", ":8075", "address of the control page")
+		panelAddr = flag.String("panels", ":7575", "address the boards connect to")
+		fps       = flag.Int("fps", 20, "frames drawn per second, 1-60")
+		update    = flag.Bool("update", true, "send this build's client code to boards running a different one")
+	)
+	flag.Parse()
+	if *fps < 1 || *fps > 60 {
+		log.Fatal("-fps must be between 1 and 60")
+	}
+
+	m, err := device.NewManager(*dataDir, *fps, *update)
+	if err != nil {
+		log.Fatal(err)
+	}
+	l, err := net.Listen("tcp", *panelAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() { log.Fatal(m.Serve(l)) }()
+
+	log.Printf("control page on %s, boards on %s, client version %s", *httpAddr, *panelAddr, client.Version)
+	log.Fatal(http.ListenAndServe(*httpAddr, web.Handler(m)))
+}

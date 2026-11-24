@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14110f">
+<title>Matrix</title>
+<style>
+  :root {
+    --bg: #14110f;
+    --panel: #1f1a17;
+    --line: #342c27;
+    --text: #f3ebe4;
+    --muted: #9c8f85;
+    --accent: #ff7a18;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: max(20px, env(safe-area-inset-top)) 18px max(28px, env(safe-area-inset-bottom));
+  }
+  main { max-width: 440px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 20px; }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; margin: 0; }
+  #status { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 7px; }
+  #status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  #status.ok::before { background: #5fd38d; }
+  #status.bad::before { background: #ff5d5d; }
+  #status.bad { color: #ff9a9a; }
+
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 16px; margin-bottom: 14px; }
+  h2 { font-size: 12px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); margin: 0 0 12px; display: flex; justify-content: space-between; }
+  h2 output { color: var(--text); letter-spacing: 0; text-transform: none; font-size: 14px; font-variant-numeric: tabular-nums; }
+
+  .effects { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .effects button {
+    appearance: none; border: 1px solid var(--line); background: #171310; color: var(--text);
+    border-radius: 14px; padding: 12px 6px 11px; font: inherit; font-size: 14px; font-weight: 550;
+    display: flex; flex-direction: column; align-items: center; gap: 9px; cursor: pointer;
+  }
+  .effects button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: #261c14; }
+  .effects button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .icon { width: 46px; height: 46px; border-radius: 9px; background-color: #000; }
+  .icon.fire { background-image: radial-gradient(120% 90% at 50% 105%, #fff3b0 0 14%, #ffb21a 30%, #ff4d00 52%, #5a0a00 74%, #000 92%); }
+  .icon.rain {
+    background-image:
+      linear-gradient(#0000 0 30%, #9fd0ff 62%, #0000 0), linear-gradient(#0000 0 55%, #9fd0ff 88%, #0000 0),
+      linear-gradient(#0000 0 8%, #9fd0ff 40%, #0000 0), linear-gradient(#0000 0 42%, #9fd0ff 74%, #0000 0),
+      linear-gradient(#030a1c, #030a1c);
+    background-size: 2px 100%, 2px 100%, 2px 100%, 2px 100%, 100% 100%;
+    background-position: 8px 0, 19px 0, 29px 0, 38px 0, 0 0;
+    background-repeat: no-repeat;
+  }
+  .icon.color { background-color: var(--picked, #ff7a18); }
+  .icon.gif, .icon.pics, .icon.off { background: #000 center / cover no-repeat; image-rendering: pixelated; display: grid; place-items: center; font: 600 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+  .icon.gif.has-image, .icon.pics.has-image { color: transparent; }
+
+  .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 10px; margin-top: 14px; }
+  .thumbs:empty { display: none; }
+  .thumb { position: relative; }
+  .thumb canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; image-rendering: pixelated; }
+  .thumb button {
+    appearance: none; position: absolute; top: -8px; right: -8px; width: 28px; height: 28px; border-radius: 50%;
+    border: 1px solid var(--line); background: #171310; color: var(--text); font: 600 16px/1 inherit; padding: 0; cursor: pointer;
+  }
+  .text-button { appearance: none; background: none; border: 0; color: var(--muted); font: inherit; font-size: 14px; padding: 12px 0 0; text-decoration: underline; cursor: pointer; }
+  .text-button[hidden] { display: none; }
+  #picsStatus { font-size: 14px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+  #picsStatus.bad { color: #ff9a9a; }
+
+  .upload { display: flex; align-items: center; gap: 12px; }
+  .upload label {
+    flex: none; border: 1px solid var(--line); background: #171310; border-radius: 12px; height: 48px; padding: 0 18px;
+    display: flex; align-items: center; font-weight: 550; cursor: pointer;
+  }
+  .upload label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .upload label[aria-disabled="true"] { opacity: 0.5; pointer-events: none; }
+  .upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  #gifStatus { font-size: 14px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+  #gifStatus.bad { color: #ff9a9a; }
+
+  .color-row { display: flex; gap: 10px; align-items: stretch; }
+  input[type="color"] { appearance: none; -webkit-appearance: none; width: 58px; height: 48px; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: none; overflow: hidden; flex: none; }
+  input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+  input[type="color"]::-webkit-color-swatch { border: 0; }
+  input[type="color"]::-moz-color-swatch { border: 0; }
+  #hex {
+    flex: 1; min-width: 0; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: #171310; color: var(--text);
+    font: 17px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 14px; text-transform: lowercase;
+  }
+  #hex.invalid { border-color: #ff5d5d; }
+  .swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; margin-top: 12px; }
+  .swatches button { appearance: none; aspect-ratio: 1; border-radius: 50%; border: 1px solid #ffffff26; padding: 0; cursor: pointer; }
+
+  input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 32px; background: none; margin: 0; display: block; }
+  input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--accent) var(--fill, 50%), var(--line) var(--fill, 50%)); }
+  input[type="range"]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--line); }
+  input[type="range"]::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--accent); }
+  input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; border-radius: 50%; background: var(--text); margin-top: -10px; box-shadow: 0 1px 4px #0009; }
+  input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border: 0; border-radius: 50%; background: var(--text); }
+  .note { font-size: 13px; color: var(--muted); margin: 6px 0 0; }
+  .note[hidden] { display: none; }
+
+  .device-row { display: flex; gap: 10px; }
+  select, .device-row button, #newPanel input, #newPanel button {
+    height: 44px; border-radius: 12px; border: 1px solid var(--line); background: #171310; color: var(--text);
+    font: inherit; padding: 0 12px; min-width: 0;
+  }
+  select { flex: 1; }
+  .device-row button, #newPanel button { cursor: pointer; flex: none; }
+  #screen { display: block; width: 100%; max-width: 320px; margin: 14px auto 0; background: #000; border-radius: 10px; image-rendering: pixelated; }
+  #link { font-size: 13px; color: var(--muted); margin: 10px 0 0; text-align: center; font-variant-numeric: tabular-nums; }
+  #newPanel { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  #newPanel[hidden] { display: none; }
+  #newPanel input { flex: 1 1 90px; }
+  #newPanel input[type="number"] { flex: 0 1 76px; }
+  .thumb img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border-radius: 8px; background: #000; }
+  .icon.text { display: grid; place-items: center; font: 600 12px ui-monospace, Menlo, monospace; color: var(--muted); }
+  main[data-empty] section:not(#panels) { display: none; }
+</style>
+</head>
+<body>
+<main data-empty>
+  <header>
+    <h1>Matrix</h1>
+    <span id="status" role="status">Connecting</span>
+  </header>
+
+  <section id="panels">
+    <h2>Panel</h2>
+    <div class="device-row">
+      <select id="device" aria-label="Panel"></select>
+      <button type="button" id="rename">Rename</button>
+      <button type="button" id="remove" aria-label="Remove this panel">Remove</button>
+      <button type="button" id="add" aria-label="Add a preview panel">+</button>
+    </div>
+    <form id="newPanel" hidden>
+      <input id="newName" aria-label="Name" placeholder="Name" value="Preview" maxlength="40" required>
+      <input id="newW" type="number" aria-label="Width" value="128" min="8" max="512" required>
+      <input id="newH" type="number" aria-label="Height" value="128" min="8" max="512" required>
+      <button type="submit">Add preview panel</button>
+    </form>
+    <p class="note" id="empty">No panels yet. A board appears here when it first connects; use + to add a preview panel that exists only on this page.</p>
+    <canvas id="screen" width="64" height="64"></canvas>
+    <p id="link"></p>
+  </section>
+
+  <section>
+    <h2>Display</h2>
+    <div class="effects" id="effects"></div>
+  </section>
+
+  <section>
+    <h2>Colour</h2>
+    <div class="color-row">
+      <input type="color" id="picker" aria-label="Pick a colour" value="#ff7a18">
+      <input type="text" id="hex" aria-label="Hex colour" value="#ff7a18" maxlength="7" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text">
+    </div>
+    <div class="swatches" id="swatches"></div>
+  </section>
+
+  <section>
+    <h2>GIF</h2>
+    <div class="upload">
+      <label id="gifLabel">Choose file<input type="file" id="gifFile" accept="image/gif,image/*"></label>
+      <span id="gifStatus" role="status">Any GIF or image. It is resized to fit the panel.</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Photos <output id="picsCount"></output></h2>
+    <div class="upload">
+      <label id="picsLabel">Add photos<input type="file" id="picsFile" accept="image/*" multiple></label>
+      <span id="picsStatus" role="status">Shown in turn, 5 seconds each at 1.0× speed.</span>
+    </div>
+    <div class="thumbs" id="thumbs"></div>
+    <button type="button" class="text-button" id="picsClear" hidden>Remove all</button>
+  </section>
+
+  <section>
+    <h2><label for="brightness">Brightness</label><output id="brightnessOut">50%</output></h2>
+    <input type="range" id="brightness" min="0" max="100" step="1" value="50">
+    <p class="note">The preview above is always shown at full brightness.</p>
+  </section>
+
+  <section>
+    <h2><label for="speed">Speed</label><output id="speedOut">1.0×</output></h2>
+    <input type="range" id="speed" min="0.1" max="3" step="0.1" value="1">
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status"), picker = $("picker"), hex = $("hex");
+const brightness = $("brightness"), speed = $("speed"), deviceSelect = $("device");
+const PRESETS = ["#ffffff", "#ffb46b", "#ff3b30", "#ff2d95", "#a45bff", "#2f6bff", "#00d1c1", "#3ddc5a"];
+const SETTINGS = ["effect", "speed", "brightness", "color"];
+
+let devices = [];     // every panel the server knows, as last fetched
+let current = null;   // id of the panel being controlled
+let state = { effect: "fire", speed: 1, brightness: 50, color: "#ff7a18" };
+let pending = null;   // changes not yet sent
+let sending = false;
+let effectButtons = [];
+
+const api = (path) => "/api/devices/" + current + path;
+function setStatus(text, cls) { statusEl.textContent = text; statusEl.className = cls || ""; }
+
+function fillTrack(el) {
+  el.style.setProperty("--fill", ((el.value - el.min) / (el.max - el.min)) * 100 + "%");
+}
+
+function render() {
+  for (const b of effectButtons) b.setAttribute("aria-pressed", b.dataset.effect === state.effect);
+  document.documentElement.style.setProperty("--picked", state.color);
+  picker.value = state.color;
+  if (document.activeElement !== hex) hex.value = state.color;
+  hex.classList.remove("invalid");
+  brightness.value = state.brightness;
+  speed.value = state.speed;
+  $("brightnessOut").textContent = state.brightness + "%";
+  $("speedOut").textContent = Number(state.speed).toFixed(1) + "×";
+  fillTrack(brightness); fillTrack(speed);
+}
+
+function renderLink() {
+  const d = devices.find((d) => d.id === current);
+  if (!d) { $("link").textContent = ""; return; }
+  const size = d.width + "×" + d.height;
+  if (d.virtual) $("link").textContent = size + " preview panel";
+  else if (d.connected) $("link").textContent = size + " · board connected · " + d.fps.toFixed(1) + " fps · " + Math.round(d.kbps) + " kbit/s";
+  else $("link").textContent = size + " · board not connected";
+}
+
+// One request at a time; while one is in flight, later changes are merged
+// and sent together when it returns. Keeps slider drags from flooding the server.
+function change(changes) {
+  if (!current) return;
+  Object.assign(state, changes);
+  pending = Object.assign(pending || {}, changes);
+  render();
+  flush();
+}
+
+async function flush() {
+  if (sending || !pending || !current) return;
+  const body = pending, target = current;
+  pending = null;
+  sending = true;
+  try {
+    const res = await fetch("/api/devices/" + target + "/state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) throw new Error(res.status);
+    setStatus("Connected", "ok");
+  } catch (e) {
+    if (target === current) pending = Object.assign(body, pending || {});  // keep it for the retry
+    setStatus("Server not reachable", "bad");
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  sending = false;
+  flush();
+}
+
+// ---- Panels ----
+
+async function loadDevices() {
+  try {
+    const res = await fetch("/api/devices", { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) throw new Error(res.status);
+    devices = await res.json();
+    setStatus("Connected", "ok");
+  } catch (e) {
+    setStatus("Server not reachable", "bad");
+    return;
+  }
+  const wanted = devices.some((d) => d.id === current) ? current : (devices[0] || {}).id || null;
+  deviceSelect.replaceChildren(...devices.map((d) => {
+    const o = document.createElement("option");
+    o.value = d.id;
+    o.textContent = d.name + (d.virtual ? " (preview)" : d.connected ? "" : " (offline)");
+    return o;
+  }));
+  $("empty").hidden = devices.length > 0;
+  $("screen").hidden = $("rename").hidden = $("remove").hidden = deviceSelect.hidden = !devices.length;
+  document.querySelector("main").toggleAttribute("data-empty", !devices.length);
+  if (wanted !== current) select(wanted);
+  else if (current) {
+    deviceSelect.value = current;
+    if (!pending && !sending) { adopt(devices.find((d) => d.id === current)); render(); }
+  }
+  renderLink();
+}
+
+function adopt(d) {
+  for (const key of SETTINGS) state[key] = d[key];
+}
+
+function select(id) {
+  current = id;
+  pending = null;
+  try { localStorage.setItem("panel", id || ""); } catch (e) {}
+  const d = devices.find((d) => d.id === id);
+  if (!d) { watch(); return; }
+  deviceSelect.value = id;
+  adopt(d);
+  render();
+  renderLink();
+  setGifStatus("Any GIF or image. It is resized to fit the panel.");
+  setPicsStatus("Shown in turn, 5 seconds each at 1.0× speed.");
+  loadPics();
+  watch();
+}
+
+deviceSelect.addEventListener("change", () => select(deviceSelect.value));
+$("add").addEventListener("click", () => { $("newPanel").hidden = !$("newPanel").hidden; });
+$("newPanel").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const res = await fetch("/api/devices", {
+    method: "POST",
+    body: JSON.stringify({ name: $("newName").value.trim(), width: Number($("newW").value), height: Number($("newH").value) }),
+  });
+  if (!res.ok) { alert((await res.json()).error); return; }
+  $("newPanel").hidden = true;
+  const id = (await res.json()).id;
+  await loadDevices();
+  select(id);
+});
+$("rename").addEventListener("click", async () => {
+  const d = devices.find((d) => d.id === current);
+  const name = d && prompt("Name for this panel", d.name);
+  if (!name || !name.trim()) return;
+  await fetch(api("/state"), { method: "POST", body: JSON.stringify({ name: name.trim() }) });
+  loadDevices();
+});
+$("remove").addEventListener("click", async () => {
+  const d = devices.find((d) => d.id === current);
+  if (!d || !confirm("Remove " + d.name + " with its GIF and photos?" + (d.virtual ? "" : " A board that is still running will reappear with default settings."))) return;
+  await fetch("/api/devices/" + current, { method: "DELETE" });
+  current = null;
+  loadDevices();
+});
+
+// ---- Live preview of what the selected panel shows ----
+
+let socket = null;
+function watch() {
+  if (socket) { socket.onclose = null; socket.close(); socket = null; }
+  if (!current || document.hidden) return;
+  const id = current, canvas = $("screen"), ctx = canvas.getContext("2d");
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + api("/preview"));
+  ws.binaryType = "arraybuffer";
+  let image = null;
+  ws.onmessage = (event) => {
+    const v = new DataView(event.data), w = v.getUint16(0, true), h = v.getUint16(2, true);
+    if (!image || image.width !== w || image.height !== h) {
+      canvas.width = w; canvas.height = h;
+      canvas.style.aspectRatio = w + " / " + h;
+      image = ctx.createImageData(w, h);
+      image.data.fill(255);
+    }
+    const rgb = new Uint8Array(event.data, 4), out = image.data;
+    for (let i = 0, o = 0; i < rgb.length; i += 3, o += 4) { out[o] = rgb[i]; out[o + 1] = rgb[i + 1]; out[o + 2] = rgb[i + 2]; }
+    ctx.putImageData(image, 0, 0);
+  };
+  ws.onclose = () => { if (socket === ws) setTimeout(() => { if (socket === ws && id === current) watch(); }, 2000); };
+  socket = ws;
+}
+
+// ---- Settings ----
+
+function buildEffects(apps) {
+  effectButtons = apps.map((app) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.effect = app.name;
+    b.setAttribute("aria-pressed", "false");
+    const icon = document.createElement("span");
+    icon.className = "icon " + (["fire", "rain", "color"].includes(app.name) ? app.name : "text");
+    if (icon.classList.contains("text")) icon.textContent = app.label.slice(0, 3).toUpperCase();
+    b.append(icon, app.label);
+    b.addEventListener("click", () => change({ effect: app.name }));
+    return b;
+  });
+  $("effects").replaceChildren(...effectButtons);
+  render();
+}
+
+picker.addEventListener("input", () => change({ color: picker.value.toLowerCase() }));
+hex.addEventListener("input", () => {
+  let v = hex.value.trim().toLowerCase();
+  if (v && v[0] !== "#") v = "#" + v;
+  if (/^#[0-9a-f]{6}$/.test(v)) change({ color: v });
+  else hex.classList.toggle("invalid", v.length >= 7);
+});
+hex.addEventListener("blur", () => { hex.value = state.color; hex.classList.remove("invalid"); });
+brightness.addEventListener("input", () => change({ brightness: Number(brightness.value) }));
+speed.addEventListener("input", () => change({ speed: Number(speed.value) }));
+
+for (const c of PRESETS) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.style.background = c;
+  b.setAttribute("aria-label", "Colour " + c);
+  b.addEventListener("click", () => change({ color: c }));
+  $("swatches").append(b);
+}
+
+// ---- Uploads. The server resizes; GIFs go as they are, anything else is
+// drawn by the browser first so that rotated phone photos and formats the
+// server cannot read (HEIC) still work. ----
+
+async function prepare(file) {
+  const head = new Uint8Array(await file.slice(0, 3).arrayBuffer());
+  if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) return file;
+  const bitmap = await createImageBitmap(file);
+  const s = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * s));
+  canvas.height = Math.max(1, Math.round(bitmap.height * s));
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not read that file."))), "image/png"));
+}
+
+async function post(path, body) {
+  let res;
+  try { res = await fetch(api(path), { method: "POST", body, signal: AbortSignal.timeout(120000) }); }
+  catch (e) { throw new Error("Upload failed. Check the connection and try again."); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Server refused the upload (" + res.status + ")");
+  return res.json();
+}
+
+function setGifStatus(text, bad) { $("gifStatus").textContent = text; $("gifStatus").className = bad ? "bad" : ""; }
+
+$("gifFile").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file || !current) return;
+  $("gifLabel").setAttribute("aria-disabled", "true");
+  try {
+    setGifStatus("Uploading…");
+    let body;
+    try { body = await prepare(file); } catch (e) { throw new Error("Could not read that file."); }
+    pending = null;
+    adopt(await post("/gif", body));
+    render();
+    setGifStatus("Playing " + file.name);
+  } catch (e) {
+    setGifStatus(e.message, true);
+  }
+  $("gifLabel").removeAttribute("aria-disabled");
+});
+
+let pics = [];
+function setPicsStatus(text, bad) { $("picsStatus").textContent = text; $("picsStatus").className = bad ? "bad" : ""; }
+
+async function picsRequest(method, name) {
+  const res = await fetch(api("/pics" + (name ? "/" + name : "")), { method, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error("Server refused the request (" + res.status + ")");
+  return (await res.json()).pics;
+}
+
+function renderPics() {
+  const id = current;
+  $("picsCount").textContent = pics.length ? pics.length : "";
+  $("picsClear").hidden = pics.length < 2;
+  $("thumbs").replaceChildren(...pics.map((name, n) => {
+    const cell = document.createElement("div");
+    cell.className = "thumb";
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = "Photo " + (n + 1);
+    img.src = "/api/devices/" + id + "/pics/" + name;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.textContent = "×";
+    del.setAttribute("aria-label", "Remove photo " + (n + 1));
+    del.addEventListener("click", async () => {
+      try { pics = await picsRequest("DELETE", name); renderPics(); }
+      catch (e) { setPicsStatus(e.message, true); }
+    });
+    cell.append(img, del);
+    return cell;
+  }));
+}
+
+async function loadPics() {
+  const id = current;
+  try {
+    const list = await picsRequest("GET");
+    if (id === current) { pics = list; renderPics(); }
+  } catch (e) {}
+}
+
+$("picsFile").addEventListener("change", async (event) => {
+  const files = [...event.target.files];
+  event.target.value = "";
+  if (!files.length || !current) return;
+  $("picsLabel").setAttribute("aria-disabled", "true");
+  let added = 0, unreadable = 0, failure = null;
+  for (const file of files) {
+    setPicsStatus("Adding " + (added + unreadable + 1) + " of " + files.length + "…");
+    let body;
+    try { body = await prepare(file); } catch (e) { unreadable++; continue; }
+    try { pics = (await post("/pics", body)).pics; added++; }
+    catch (e) { failure = e.message; break; }
+  }
+  $("picsLabel").removeAttribute("aria-disabled");
+  renderPics();
+  if (added) change({ effect: "pics" });
+  const summary = added + (added === 1 ? " photo added." : " photos added.");
+  if (failure) setPicsStatus((added ? summary + " " : "") + failure, true);
+  else if (unreadable) setPicsStatus(summary + " " + unreadable + " could not be read.", true);
+  else setPicsStatus(summary);
+});
+
+let clearArmed = null;
+$("picsClear").addEventListener("click", async () => {
+  if (!clearArmed) {
+    $("picsClear").textContent = "Tap again to remove all " + pics.length + " photos";
+    clearArmed = setTimeout(() => { clearArmed = null; $("picsClear").textContent = "Remove all"; }, 4000);
+    return;
+  }
+  clearTimeout(clearArmed); clearArmed = null;
+  $("picsClear").textContent = "Remove all";
+  try { pics = await picsRequest("DELETE"); renderPics(); setPicsStatus("All photos removed."); }
+  catch (e) { setPicsStatus(e.message, true); }
+});
+
+// ---- Start ----
+
+try { current = localStorage.getItem("panel") || null; } catch (e) {}
+(async () => {
+  try { buildEffects(await (await fetch("/api/apps")).json()); } catch (e) {}
+  const remembered = current;
+  current = null;
+  await loadDevices();
+  if (remembered && devices.some((d) => d.id === remembered) && remembered !== current) select(remembered);
+  setInterval(() => { if (!document.hidden) loadDevices(); }, 2000);
+})();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadDevices(); watch(); });
+</script>
+</body>
+</html>
