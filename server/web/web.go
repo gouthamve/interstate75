@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/gouthamve/interstate75/server/apps"
+	"github.com/gouthamve/interstate75/server/config"
 	"github.com/gouthamve/interstate75/server/device"
 	"github.com/gouthamve/interstate75/server/director"
 )
@@ -43,6 +44,10 @@ func Handler(m *device.Manager) http.Handler {
 	}))
 	mux.HandleFunc("POST /api/devices/{id}/state", s.device(s.update))
 	mux.HandleFunc("GET /api/devices/{id}/preview", s.device(preview))
+	mux.HandleFunc("POST /api/devices/{id}/notify", s.device(func(w http.ResponseWriter, r *http.Request, d *device.Device) {
+		s.notify(w, r, []*device.Device{d})
+	}))
+	mux.HandleFunc("POST /api/notify", func(w http.ResponseWriter, r *http.Request) { s.notify(w, r, m.List()) })
 	mux.HandleFunc("POST /api/screens/{id}/gif", s.screen("gif", s.gif))
 	mux.HandleFunc("GET /api/screens/{id}/pics", s.screen("pics", s.listPics))
 	mux.HandleFunc("POST /api/screens/{id}/pics", s.screen("pics", s.addPic))
@@ -171,6 +176,40 @@ func (s server) update(w http.ResponseWriter, r *http.Request, d *device.Device)
 		return
 	}
 	reply(w, describe(d))
+}
+
+// notify shows a message on panels for a while: a way in for Home
+// Assistant automations and anything else that can make a request.
+func (s server) notify(w http.ResponseWriter, r *http.Request, panels []*device.Device) {
+	req := struct {
+		Text    string
+		Color   string
+		Seconds float64
+		As      string
+	}{Color: "#ffffff", Seconds: 10, As: config.Takeover}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "expected a JSON object")
+		return
+	}
+	colour, err := apps.ParseColour(req.Color)
+	switch {
+	case err != nil:
+		fail(w, http.StatusBadRequest, err.Error())
+	case req.Text == "" || len(req.Text) > 200:
+		fail(w, http.StatusBadRequest, "text must be 1 to 200 characters")
+	case req.Seconds < 1 || req.Seconds > 3600:
+		fail(w, http.StatusBadRequest, "seconds must be between 1 and 3600")
+	case req.As != config.Takeover && req.As != config.Overlay:
+		fail(w, http.StatusBadRequest, "as must be takeover or overlay")
+	default:
+		for _, d := range panels {
+			d.Notify(director.Notice{
+				Text: req.Text, Colour: colour, Overlay: req.As == config.Overlay,
+				Until: time.Now().Add(time.Duration(req.Seconds * float64(time.Second))),
+			})
+		}
+		reply(w, map[string]int{"panels": len(panels)})
+	}
 }
 
 // upload reads a request body of at most apps.MaxUpload bytes.

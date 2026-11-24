@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gouthamve/interstate75/server/canvas"
 	"github.com/gouthamve/interstate75/server/proto"
@@ -28,6 +29,7 @@ func lit(f *canvas.Frame) int {
 // required holds settings for the apps that cannot do without any.
 var required = map[string]string{
 	"nowplaying": "entity: media_player.hifi",
+	"leave":      "calendar: calendar.home",
 }
 
 // build makes the named app with as few settings as it accepts, in a house
@@ -67,7 +69,92 @@ func newHouse() *house {
 			"media_title": "Pyramid Song", "media_artist": "Radiohead", "entity_picture": "/art",
 		}}},
 		images: map[string]image.Image{"/art": art},
-		events: map[string][]Event{},
+		events: map[string][]Event{"calendar.home": {
+			{Start: testNow.Add(-24 * time.Hour), AllDay: true, Summary: "Holiday"},
+			{Start: testNow.Add(-time.Hour), Summary: "Already started"},
+			{Start: testNow.Add(40 * time.Minute), Summary: "Dentist", Location: "High Street"},
+			{Start: testNow.Add(3 * time.Hour), Summary: "Dinner"},
+		}},
+	}
+}
+
+// testNow is when the house's calendar was written: the dentist is in 40
+// minutes.
+var testNow = time.Date(2026, 11, 24, 14, 50, 0, 0, time.UTC)
+
+func TestLeave(t *testing.T) {
+	h := newHouse()
+	now := testNow
+	clock := func() time.Time { return now }
+	make := func(settings string, w, hgt int, overlay bool) App {
+		t.Helper()
+		make, err := Parse("leave", []byte("calendar: calendar.home\n"+settings))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return make(Env{W: w, H: hgt, Hass: h, Now: clock, Overlay: overlay})
+	}
+
+	// Leaving is 10 minutes before the start unless told otherwise, and
+	// the countdown appears an hour before that.
+	app := make("", 64, 64, false)
+	for _, test := range []struct {
+		before time.Duration // until the dentist
+		want   Status
+	}{{71 * time.Minute, Hidden}, {69 * time.Minute, Normal}, {11 * time.Minute, Normal}, {10 * time.Minute, Urgent}, {time.Second, Urgent}} {
+		now = testNow.Add(40*time.Minute - test.before)
+		if got := StatusOf(app); got != test.want {
+			t.Errorf("%v before the event: status %d, want %d", test.before, got, test.want)
+		}
+	}
+	// Once it starts, the next event is hours off.
+	now = testNow.Add(41 * time.Minute)
+	if StatusOf(app) != Hidden {
+		t.Error("still showing an event that has started")
+	}
+
+	// A travel time sensor moves the moment to leave: 40 - 5 - 25 = 10
+	// minutes from now.
+	now = testNow
+	h.entities["sensor.drive"] = Entity{State: "25.4"}
+	driving := make("lead: 5m\ntravel: sensor.drive", 64, 64, false)
+	now = testNow.Add(9 * time.Minute)
+	if StatusOf(driving) != Normal {
+		t.Error("urgent before it is time to drive")
+	}
+	now = testNow.Add(10 * time.Minute)
+	if StatusOf(driving) != Urgent {
+		t.Error("not urgent when it is time to drive")
+	}
+	// Dinner has no location.
+	now = testNow.Add(2*time.Hour + 30*time.Minute)
+	if StatusOf(app) != Normal || StatusOf(make("located: true", 64, 64, false)) != Hidden {
+		t.Error("located did not leave out an event without a location")
+	}
+
+	for _, size := range [][2]int{{64, 64}, {128, 128}, {64, 32}, {128, 64}} {
+		for name, at := range map[string]time.Duration{"countdown": 18 * time.Minute, "now": 31 * time.Minute} {
+			now = testNow.Add(at)
+			f := canvas.New(size[0], size[1])
+			make("", size[0], size[1], false).Step(0.05, f)
+			snapshot(t, fmt.Sprintf("leave-%s-%dx%d", name, size[0], size[1]), f)
+			if lit(f) == 0 {
+				t.Errorf("%s at %dx%d: nothing drawn", name, size[0], size[1])
+			}
+		}
+	}
+	f := canvas.New(64, 64)
+	f.Fill(0x00FF00)
+	make("", 64, 64, true).Step(0.05, f)
+	snapshot(t, "leave-overlay", f)
+	if f.Pix[0] != 0x00FF00 || f.Pix[63*64] == 0x00FF00 {
+		t.Errorf("overlay: top %06x bottom %06x", f.Pix[0], f.Pix[63*64])
+	}
+
+	for _, bad := range []string{"", "calendar: c\nlead: -1m", "calendar: c\nlead: soon"} {
+		if _, err := Parse("leave", []byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }
 

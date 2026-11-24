@@ -15,9 +15,85 @@ server (Go, always on)                         board (C++ firmware)
 make server     # or: make build && ./i75d -data /var/lib/i75 -firmware i75.bin
 ```
 
-Open `http://<server>:8075/`. The page lists every panel, shows a live preview of the selected one, and sets its display, colour, brightness and speed. `+` adds a preview panel of any size that exists only in the browser, for working on screens without hardware.
+Open `http://<server>:8075/`. The page lists every panel, shows a live preview of the selected one with what it is showing and why, and sets its display, colour, brightness and speed. `+` adds a preview panel of any size that exists only in the browser, for working on screens without hardware.
 
-Settings and uploads are kept in the `-data` directory (`data/` by default). Other flags: `-http`, `-panels`, `-fps` (default 20, at most 60), `-firmware` and `-update=false` (see below). There is no authentication: anyone on the network can change the displays.
+What there is to show is set in a config file, described next. Settings and uploads are kept in the `-data` directory (`data/` by default). Other flags: `-config`, `-http`, `-panels`, `-fps` (default 20, at most 60), `-firmware` and `-update=false` (see below). There is no authentication: anyone on the network can change the displays.
+
+## What the panels show
+
+`config.yaml` in the data directory (or the file given with `-config`) defines screens, rotations and each panel's schedule. The server writes a starter file on first run and reads the file again within two seconds of any change. If a change has a mistake in it, the control page and the log say what is wrong and the panels carry on with the last version that worked.
+
+```yaml
+homeassistant: {url: "http://homeassistant.local:8123", token_file: ha.token}
+
+screens:
+  clock:   {app: clock, color: "#ff7a18"}
+  fire:    {app: fire, speed: 0.8}
+  family:  {app: pics, hold: 10s}
+  playing: {app: nowplaying, entity: media_player.living_room}
+  leave:   {app: leave, calendar: calendar.personal, travel: sensor.commute, urgent: overlay}
+
+rotations:
+  morning:
+    - {screen: clock, for: 30s}
+    - {screen: family, for: 1m}
+    - {screen: playing, for: 30s}
+  evening:
+    - {screen: fire, for: 5m}
+    - {screen: playing, for: 1m}
+
+panels:
+  e1a2:
+    default: evening
+    schedule:
+      - {at: "07:00-09:30", days: mon-fri, show: morning}
+      - {at: "23:00-07:00", show: off, brightness: 10}
+    watch: [leave]
+```
+
+**Screens** are an app with its settings, under a name of your choosing. Every screen also accepts `speed` (a multiplier), `urgent` (`takeover` or `overlay`: how it appears when it is urgent) and `eager: true` (treat it as urgent whenever it has anything to show). A screen named `off` always exists.
+
+| App | Shows | Settings |
+|---|---|---|
+| `clock` | Time and date | `color` |
+| `fire`, `rain` | Animations | |
+| `color` | One colour | `color` |
+| `gif` | An uploaded GIF or image | |
+| `pics` | Uploaded photos in turn | `hold` (time on each, default `5s`) |
+| `nowplaying` | Album art, title and artist while a media player is playing; nothing otherwise | `entity` (required), `text: false` to show the art alone |
+| `leave` | A countdown to when to set off for the next calendar event | `calendar` (required), `lead` (how long before the start to leave, default `10m`), `travel` (a sensor giving the journey in minutes, added to `lead`), `notice` (how long before leaving it appears, default `1h`), `located: true` (only events with a location), `color` |
+| `bench` | Noise, for measuring the link | |
+
+Screens without a `color` use the one picked on the control page. Uploads belong to a screen and are kept in `data/screens/<name>/`, so two `pics` screens are two albums. (Before there was a config file they belonged to a panel: to keep a panel's GIF and photos, move `data/<panel id>/anim` and `data/<panel id>/pics` into `data/screens/gif/` and `data/screens/pics/`.)
+
+**Rotations** show screens in turn, each for its `for` (default `30s`). A screen with nothing to show, such as `nowplaying` when nothing is playing, is skipped, and gives up the rest of its turn if it runs out part way through.
+
+**Panels** are listed by id (shown under the preview on the control page). `default` is the rotation or screen to show; `schedule` entries override it by time and day, the first match winning, and can also set `brightness`. A range that ends before it starts runs past midnight and belongs to the day it starts on. `watch` lists screens that are not part of the rotation but are kept running and appear when they turn urgent.
+
+What a panel shows is decided in this order:
+
+1. A notice sent through the API (below).
+2. An urgent screen with `urgent: takeover`, from `watch` or the rotation. Urgent screens with `urgent: overlay` are drawn as a banner over whatever else is showing.
+3. What is picked on the control page, until **Auto** is picked again. A panel that the file does not list shows only this.
+4. The first matching `schedule` entry.
+5. `default`.
+
+So `leave` above stays out of the way until an hour before it is time to set off, never appears in the rotation because it is only watched, and puts `LEAVE NOW` along the bottom of the panel from the moment to leave until the event starts. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to `watch`.
+
+### Home Assistant
+
+`homeassistant` takes the `url` and a long-lived access token (from your profile page in Home Assistant), either as `token` or in a `token_file` next to the config file. The server follows every entity's state over the WebSocket API, so changes show within a frame, and fetches album art and calendar events as screens ask for them. While Home Assistant cannot be reached the control page says so and the screens that depend on it have nothing to show.
+
+Anything Home Assistant can decide can also be sent to the panels as a notice from an automation:
+
+```yaml
+rest_command:
+  matrix_notify:
+    url: "http://<server>:8075/api/notify"
+    method: post
+    content_type: application/json
+    payload: '{"text": "{{ text }}", "color": "#ff3b30", "seconds": 20, "as": "overlay"}'
+```
 
 ## Boards
 
@@ -65,9 +141,11 @@ The firmware also shows more of each colour than the stock driver: frames are ga
 
 The server never queues frames for a slow board. At most two are in flight; anything drawn while it waits is skipped, so a weak link lowers the frame rate instead of adding delay.
 
-## Adding a screen
+## Adding an app
 
-Add a type in `server/apps/` with `Configure(Settings)` and `Step(dt, frame)`, which draws the whole `canvas.Frame` (one `0x00RRGGBB` word per pixel, plus `Fill`, `Rect`, `Text` and `canvas.Cover` for images). Add one line to `All` in `server/apps/apps.go`; the control page builds its buttons from that list. `server/apps/clock.go` is a short example.
+Add a type in `server/apps/` with `Step(dt, frame)`, which draws the whole `canvas.Frame` (one `0x00RRGGBB` word per pixel, plus `Fill`, `Rect`, `Text`, `Small` for the 5x7 font and `canvas.Cover` for images), and a function that makes one from an `Env` and a settings struct. The struct's `yaml` fields are the app's settings in the config file; keys it does not have are reported as mistakes, and so is anything its optional `Check() error` method rejects. Add one line to `All` in `server/apps/apps.go`. `server/apps/clock.go` is a short example.
+
+An app that is not always worth showing also implements `Status()`, returning `Hidden`, `Normal` or `Urgent`; `server/apps/nowplaying.go` and `leave.go` do. It is called every frame whether or not the app is on the panel, so it must only look at what is already known: `Env.Hass` answers at once from the server's copy of Home Assistant's state. When `Env.Overlay` is set the app is being drawn over another screen and should add only its banner (`Banner` draws one).
 
 ## API
 
@@ -77,20 +155,21 @@ All under `http://<server>:8075`. `{id}` is a panel id from the list.
 |---|---|
 | `GET /api/devices` | Every panel: settings, size, whether a board is connected, fps |
 | `POST /api/devices` | Add a preview panel: `{"name": "Desk", "width": 128, "height": 128}` |
-| `DELETE /api/devices/{id}` | Forget a panel and its uploads |
-| `GET /api/devices/{id}/state` | One panel |
-| `POST /api/devices/{id}/state` | Change any of `effect`, `speed` (0.1-3), `brightness` (0-100), `color` (`#rrggbb`), `name` |
-| `POST /api/devices/{id}/gif` | Body is a GIF or image file; the panel switches to it |
-| `GET`, `POST /api/devices/{id}/pics` | List slideshow pictures; add one (body is an image file) |
-| `GET`, `DELETE /api/devices/{id}/pics/{name}` | Fetch or remove one picture |
-| `DELETE /api/devices/{id}/pics` | Remove all pictures |
-| `GET /api/apps` | The screens, as `name` and `label` |
+| `DELETE /api/devices/{id}` | Forget a panel |
+| `GET /api/devices/{id}/state` | One panel, including what it is `showing` and why |
+| `POST /api/devices/{id}/state` | Change any of `pin` (a screen or rotation; `""` for Auto), `speed` (0.1-3), `brightness` (0-100), `color` (`#rrggbb`), `name` |
+| `POST /api/devices/{id}/notify`, `POST /api/notify` | Show a message on one panel or all: `{"text": "Doorbell", "color": "#ffffff", "seconds": 10, "as": "takeover"}`. Only `text` is required; `as` may be `overlay` for a banner |
+| `GET /api/shows` | The rotations and screens in the config file, and what is wrong with the file or with Home Assistant, if anything |
+| `POST /api/screens/{screen}/gif` | Body is a GIF or image file for a `gif` screen |
+| `GET`, `POST /api/screens/{screen}/pics` | List a `pics` screen's pictures; add one (body is an image file) |
+| `GET`, `DELETE /api/screens/{screen}/pics/{name}` | Fetch or remove one picture |
+| `DELETE /api/screens/{screen}/pics` | Remove all pictures |
 | `GET /api/devices/{id}/preview` | WebSocket of frames: width, height (u16 each), then R, G, B per pixel |
 
 The server reads GIF, PNG, JPEG, WebP and BMP. The control page converts anything else the browser can open (HEIC on Apple devices) before uploading. To send a folder of pictures from a shell:
 
 ```sh
-for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/api/devices/<id>/pics; done
+for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/api/screens/pics/pics; done
 ```
 
 ## Layout
@@ -102,8 +181,11 @@ for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/a
 | `third_party/pico-sdk` | The Pico SDK, as a git submodule |
 | `server/proto/` | The wire format, documented at the top of `proto.go` |
 | `server/device/` | Panels: settings, render loops, board connections, firmware updates |
-| `server/apps/` | The screens, plus GIF and photo storage |
-| `server/canvas/` | What screens draw on |
+| `server/config/` | The config file: screens, rotations, schedules |
+| `server/director/` | What each panel shows from moment to moment |
+| `server/apps/` | The apps, plus GIF and photo storage |
+| `server/hass/` | The server's copy of Home Assistant's state, pictures and calendars |
+| `server/canvas/` | What apps draw on |
 | `server/web/` | Control page and API |
 | `hardware/` | Printable stands and panel connectors |
 

@@ -138,6 +138,27 @@ func TestAPI(t *testing.T) {
 		t.Errorf("after removing all: %v", pics.Pics)
 	}
 
+	// A notice takes the panel over, then gives it back.
+	call(t, "POST", base+"/notify", []byte(`{"text":"Doorbell","seconds":1}`), 200, nil)
+	showing := func(why string) {
+		t.Helper()
+		for began := time.Now(); m.Get(d.ID).Showing().Why != why; time.Sleep(20 * time.Millisecond) {
+			if time.Since(began) > 3*time.Second {
+				t.Fatalf("showing %+v, want %s", m.Get(d.ID).Showing(), why)
+			}
+		}
+	}
+	showing("notice")
+	showing("pinned")
+	var sent struct{ Panels int }
+	call(t, "POST", srv.URL+"/api/notify", []byte(`{"text":"All","as":"overlay","color":"#ff0000"}`), 200, &sent)
+	if sent.Panels != 1 {
+		t.Errorf("notice sent to %d panels", sent.Panels)
+	}
+	for _, bad := range []string{`{}`, `{"text":"x","seconds":0}`, `{"text":"x","as":"loud"}`, `{"text":"x","color":"red"}`, `nonsense`} {
+		call(t, "POST", base+"/notify", []byte(bad), 400, nil)
+	}
+
 	call(t, "DELETE", base, nil, 200, &list)
 	if len(list) != 0 {
 		t.Errorf("after removing the panel: %v", list)

@@ -264,7 +264,7 @@ function renderLink() {
   if (now.why && now.why !== "nothing") text += " (" + (WHY[now.why] || now.why) + ")";
   if (now.over && now.over.length) text += " under " + now.over.map(label).join(", ");
   $("showing").textContent = text;
-  const size = d.width + "×" + d.height;
+  const size = d.width + "×" + d.height + " · id " + d.id;
   if (d.virtual) $("link").textContent = size + " preview panel";
   else if (d.connected) $("link").textContent = size + " · board connected · " + d.fps.toFixed(1) + " fps · " + Math.round(d.kbps) + " kbit/s";
   else $("link").textContent = size + " · board not connected";
