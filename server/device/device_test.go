@@ -264,22 +264,6 @@ func TestFirmwarePush(t *testing.T) {
 	}
 }
 
-// Settings saved before pins existed name the screen as "effect".
-func TestOldSettings(t *testing.T) {
-	dir := t.TempDir()
-	old := `[{"id":"old","name":"Old","width":64,"height":64,"state":{"effect":"rain","speed":1,"brightness":50,"color":"#ff7a18"}}]`
-	if err := os.WriteFile(filepath.Join(dir, "devices.json"), []byte(old), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	m, err := NewManager(Options{Dir: dir, FPS: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state := m.Get("old").Config().State; state.Pin != "rain" || state.Effect != "" {
-		t.Errorf("state %+v", state)
-	}
-}
-
 // The config file is read again when it changes, and a broken one is
 // reported without replacing the one in use.
 func TestConfigReload(t *testing.T) {

@@ -121,9 +121,6 @@ func NewManager(o Options) (*Manager, error) {
 				cfg.State.Speed = 1
 			}
 			cfg.State.Brightness = min(100, max(0, cfg.State.Brightness))
-			if cfg.State.Effect != "" {
-				cfg.State.Pin, cfg.State.Effect = cfg.State.Effect, ""
-			}
 			m.devices[cfg.ID] = newDevice(cfg, dir, fps, &m.live)
 		}
 	}

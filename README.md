@@ -64,7 +64,7 @@ panels:
 | `leave` | A countdown to when to set off for the next calendar event | `calendar` (required), `lead` (how long before the start to leave, default `10m`), `travel` (a sensor giving the journey in minutes, added to `lead`), `notice` (how long before leaving it appears, default `1h`), `located: true` (only events with a location), `color` |
 | `bench` | Noise, for measuring the link | |
 
-Screens without a `color` use the one picked on the control page. Uploads belong to a screen and are kept in `data/screens/<name>/`, so two `pics` screens are two albums. (Before there was a config file they belonged to a panel: to keep a panel's GIF and photos, move `data/<panel id>/anim` and `data/<panel id>/pics` into `data/screens/gif/` and `data/screens/pics/`.)
+Screens without a `color` use the one picked on the control page. Uploads belong to a screen and are kept in `data/screens/<name>/`, so two `pics` screens are two albums.
 
 **Rotations** show screens in turn, each for its `for` (default `30s`). A screen with nothing to show, such as `nowplaying` when nothing is playing, is skipped, and gives up the rest of its turn if it runs out part way through.
 

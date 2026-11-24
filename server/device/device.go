@@ -32,9 +32,6 @@ type State struct {
 	Speed      float64 `json:"speed"`
 	Brightness int     `json:"brightness"` // unless the schedule sets one
 	Color      string  `json:"color"`      // for screens without a colour of their own
-
-	// Effect is what Pin was called before there were schedules.
-	Effect string `json:"effect,omitempty"`
 }
 
 var defaultState = State{Pin: "fire", Speed: 1, Brightness: 50, Color: "#ff7a18"}
