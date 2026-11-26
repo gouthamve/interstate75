@@ -1,0 +1,40 @@
+name: firmware
+
+# Build the board firmware when it or its toolchain changes, so a Renovate
+# bump of the Pico SDK or the build image is checked before it is merged.
+on:
+  push:
+    branches: [main]
+    paths:
+      - firmware/**
+      - third_party/**
+      - .gitmodules
+      - Makefile
+      - .github/workflows/firmware.yaml
+  pull_request:
+    branches: [main]
+    paths:
+      - firmware/**
+      - third_party/**
+      - .gitmodules
+      - Makefile
+      - .github/workflows/firmware.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # The Makefile fetches only the pico-sdk submodules it needs.
+      - uses: actions/checkout@v7
+      - run: make firmware
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware
+          path: |
+            firmware/build/i75.uf2
+            firmware/build/i75.bin
+            firmware/build/partitions.uf2

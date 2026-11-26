@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+data
+i75d
+firmware
+third_party
+hardware
+media
+tools
+secrets.py
+secrets.py.example
+*.md

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "docker:enableMajor",
+    ":disableRateLimiting"
+  ],
+  "schedule": ["every 2 weeks on Sunday"],
+  "postUpdateOptions": ["gomodTidy"],
+  "git-submodules": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "description": "Auto-merge patch and minor updates",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
+    {
+      "description": "Move the Go toolchain in go.mod and the build image together",
+      "matchPackageNames": ["go", "golang"],
+      "groupName": "go"
+    },
+    {
+      "description": "A Pico SDK update changes the firmware every board runs: review it by hand",
+      "matchManagers": ["git-submodules"],
+      "automerge": false
+    }
+  ]
+}

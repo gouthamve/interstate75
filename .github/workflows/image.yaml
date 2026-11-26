@@ -1,0 +1,94 @@
+name: image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - server/**
+      - go.mod
+      - go.sum
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/image.yaml
+  pull_request:
+    branches: [main]
+    paths:
+      - server/**
+      - go.mod
+      - go.sum
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/image.yaml
+  # Rebuild weekly so the image picks up base image security updates without
+  # needing a commit. New Go and base image releases arrive separately, as
+  # Renovate PRs against the FROM tags.
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY_IMAGE: ghcr.io/gouthamve/interstate75
+
+jobs:
+  # amd64 only, so a single job tags the build directly: no push-by-digest
+  # matrix or imagetools merge job.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY_IMAGE }}
+
+      - name: Set image tags
+        id: vars
+        run: |
+          SHORT_SHA=${GITHUB_SHA::7}
+          REF_NAME=$(echo "${{ github.ref_name }}" | sed 's/[^a-zA-Z0-9._-]/-/g')
+          {
+            echo "tags<<EOF"
+            echo "${{ env.REGISTRY_IMAGE }}:${REF_NAME}-${SHORT_SHA}"
+            echo "${{ env.REGISTRY_IMAGE }}:latest"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          # Publish only from main, never from a branch. Gating on the ref
+          # rather than the event is what makes that true: workflow_dispatch
+          # can be fired from any ref, and an event-based gate would let a
+          # branch build push :latest. This one condition also covers
+          # pull_request (ref is refs/pull/N/merge) and schedule (only ever
+          # runs on the default branch).
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.vars.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # The weekly rebuild exists to pick up base image updates, and with
+          # the cache it would not: the layers are keyed on the instruction
+          # text and the tag, neither of which changes when the image behind
+          # the tag does. Bypass the cache on schedule only.
+          no-cache: ${{ github.event_name == 'schedule' }}
+          pull: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha,scope=build-i75d-amd64
+          cache-to: type=gha,scope=build-i75d-amd64,mode=max
