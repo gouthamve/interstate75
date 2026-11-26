@@ -111,10 +111,10 @@ make setup                                              # venv with the tools fo
 cp secrets.py.example secrets.py                        # then fill in WiFi name and password
 make firmware                                           # build firmware/build/i75.uf2 and i75.bin
 make flash                                              # write it to the board
-make config SIZE=128x128 SERVER=192.168.1.10 WIFI=1     # its panel, the server, and the WiFi details
+make config SIZE=128x128 WIFI=1                         # its panel and the WiFi details
 ```
 
-`make flash` puts the board into its USB bootloader by itself, whether it runs this firmware or MicroPython; if the board does not respond, hold BOOT, tap RESET and run it again. It writes a partition table with two firmware slots, then the firmware. `SIZE` is the picture size: up to 64 rows for a single panel, and multiples of 64 rows for 64-row panels chained side by side (a 128x128 is two 128x64 panels, the second showing the lower half), up to 32,768 pixels. `SERVER` is the server's address or name, with `:port` if not 7575; give it a fixed address in your router. Settings are stored on the board and survive flashing and updates; `make config` with only the values to change updates those, and `make show` prints them.
+`make flash` puts the board into its USB bootloader by itself, whether it runs this firmware or MicroPython; if the board does not respond, hold BOOT, tap RESET and run it again. It writes a partition table with two firmware slots, then the firmware. `SIZE` is the picture size: up to 64 rows for a single panel, and multiples of 64 rows for 64-row panels chained side by side (a 128x128 is two 128x64 panels, the second showing the lower half), up to 32,768 pixels. The board looks for the server at `i75.localdomain`; to use another, add `SERVER=` with its address or name, with `:port` if not 7575, and give it a fixed address in your router. Settings are stored on the board and survive flashing and updates; `make config` with only the values to change updates those, and `make show` prints them.
 
 The board then appears on the control page, named after the end of its MAC address; rename it there.
 
