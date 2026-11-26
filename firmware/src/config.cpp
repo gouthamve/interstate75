@@ -40,13 +40,14 @@ bool Config::load() {
     // whichever firmware slot is running.
     Stored stored;
     memcpy(&stored, reinterpret_cast<const void *>(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + OFFSET), sizeof stored);
-    if (stored.magic != MAGIC ||
-        stored.check != checksum(reinterpret_cast<const uint8_t *>(&stored.config), sizeof stored.config)) {
-        return false;
+    const bool valid = stored.magic == MAGIC &&
+        stored.check == checksum(reinterpret_cast<const uint8_t *>(&stored.config), sizeof stored.config);
+    if (valid) {
+        *this = stored.config;
+        ssid[sizeof ssid - 1] = password[sizeof password - 1] = server[sizeof server - 1] = 0;
     }
-    *this = stored.config;
-    ssid[sizeof ssid - 1] = password[sizeof password - 1] = server[sizeof server - 1] = 0;
-    return true;
+    if (!server[0]) strcpy(server, DEFAULT_SERVER);
+    return valid;
 }
 
 bool Config::save() const {

@@ -53,7 +53,8 @@ flash:
 
 # Settings of the connected board, any of: its panel, where the server is,
 # and (WIFI=1) the network in secrets.py. For example
-# `make config SIZE=128x128 SERVER=192.168.1.10 WIFI=1`.
+# `make config SIZE=128x128 WIFI=1`. SERVER (e.g. SERVER=192.168.1.10) is
+# only needed for a server other than i75.localdomain.
 config:
 	$(PYTHON) tools/board.py config $(if $(SIZE),--panel $(SIZE)) $(if $(SERVER),--server $(SERVER)) $(if $(WIFI),--wifi)
 
