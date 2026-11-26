@@ -22,6 +22,7 @@ type Input struct {
 	Dir     string       // the data directory
 	Panel   string       // the panel's id
 	Pin     string       // screen or rotation chosen on the control page; "" follows the schedule
+	Off     bool         // switched off: nothing but notices and urgent screens
 	Accent  uint32       // colour chosen on the control page
 }
 
@@ -29,9 +30,10 @@ type Input struct {
 type Info struct {
 	Screen     string   `json:"screen"`         // "" when a rotation has nothing to show
 	Target     string   `json:"target"`         // the screen or rotation it came from
-	Why        string   `json:"why"`            // pinned, schedule, default, urgent, notice or nothing
+	Why        string   `json:"why"`            // pinned, schedule, default, off, urgent, notice or nothing
 	Over       []string `json:"over,omitempty"` // urgent screens drawn on top
 	Brightness int      `json:"-"`              // set by the schedule, or -1
+	Entry      int      `json:"-"`              // the schedule entry that set it, or -1
 }
 
 // Notice is a message shown for a while, sent through the API.
@@ -115,16 +117,17 @@ func (d *Director) Draw(in Input, f *canvas.Frame) Info {
 	}
 	d.accent, d.now = in.Accent, in.Now
 	cfg := in.Config
-	info := Info{Brightness: -1}
+	info := Info{Brightness: -1, Entry: -1}
 
-	// What to show: the pin, else the schedule, else the panel's default.
+	// What to show: the pin, else the schedule, else the panel's default;
+	// nothing at all when the panel is switched off.
 	panel := cfg.Panels[in.Panel]
 	if panel == nil {
 		panel = &config.Panel{}
 	}
 	info.Target, info.Why = panel.Default, "default"
 	gotShow, watch := false, panel.Watch
-	for _, e := range panel.Schedule {
+	for i, e := range panel.Schedule {
 		if !e.Matches(in.Now) {
 			continue
 		}
@@ -135,11 +138,14 @@ func (d *Director) Draw(in Input, f *canvas.Frame) Info {
 			info.Target, info.Why, gotShow = e.Show, "schedule", true
 		}
 		if e.Brightness != nil && info.Brightness < 0 {
-			info.Brightness = *e.Brightness
+			info.Brightness, info.Entry = *e.Brightness, i
 		}
 	}
 	if cfg.Has(in.Pin) {
 		info.Target, info.Why = in.Pin, "pinned"
+	}
+	if in.Off {
+		info.Target, info.Why = config.Off, "off"
 	}
 	items := cfg.Items(info.Target)
 

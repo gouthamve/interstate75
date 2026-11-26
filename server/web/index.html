@@ -162,6 +162,12 @@
     <p class="note">Screens that depend on it are hidden until it is back.</p>
   </section>
 
+  <section id="mqttError" class="problem" hidden>
+    <h2>MQTT broker not connected</h2>
+    <span id="mqttErrorText"></span>
+    <p class="note">Home Assistant cannot see or control the panels until it is back.</p>
+  </section>
+
   <section id="configError" class="problem" hidden>
     <h2>Config file not loaded</h2>
     <span id="configErrorText"></span>
@@ -207,6 +213,8 @@
     <h2><label for="brightness">Brightness</label><output id="brightnessOut">50%</output></h2>
     <input type="range" id="brightness" min="0" max="100" step="1" value="50">
     <p class="note">The preview above is always shown at full brightness.</p>
+    <button type="button" class="text-button" id="power" aria-pressed="false">Turn off</button>
+    <p class="note" id="powerNote" hidden>Switched off: only notices and urgent screens appear.</p>
   </section>
 
   <section>
@@ -220,12 +228,12 @@ const $ = (id) => document.getElementById(id);
 const statusEl = $("status"), picker = $("picker"), hex = $("hex");
 const brightness = $("brightness"), speed = $("speed"), deviceSelect = $("device");
 const PRESETS = ["#ffffff", "#ffb46b", "#ff3b30", "#ff2d95", "#a45bff", "#2f6bff", "#00d1c1", "#3ddc5a"];
-const SETTINGS = ["pin", "speed", "brightness", "color"];
-const WHY = { pinned: "picked here", schedule: "scheduled", default: "the panel's default", urgent: "urgent", notice: "a notice", nothing: "nothing to show" };
+const SETTINGS = ["pin", "speed", "brightness", "color", "off"];
+const WHY = { off: "switched off", pinned: "picked here", schedule: "scheduled", default: "the panel's default", urgent: "urgent", notice: "a notice", nothing: "nothing to show" };
 
 let devices = [];     // every panel the server knows, as last fetched
 let current = null;   // id of the panel being controlled
-let state = { pin: "fire", speed: 1, brightness: 50, color: "#ff7a18" };
+let state = { pin: "fire", speed: 1, brightness: 50, color: "#ff7a18", off: false };
 let shows = [];       // rotations and screens in the config file
 let showsSeen = "";
 let pending = null;   // changes not yet sent
@@ -252,6 +260,9 @@ function render() {
   $("brightnessOut").textContent = state.brightness + "%";
   $("speedOut").textContent = Number(state.speed).toFixed(1) + "×";
   fillTrack(brightness); fillTrack(speed);
+  $("power").textContent = state.off ? "Turn on" : "Turn off";
+  $("power").setAttribute("aria-pressed", String(!!state.off));
+  $("powerNote").hidden = !state.off;
 }
 
 function renderLink() {
@@ -453,6 +464,8 @@ async function loadShows() {
   $("configErrorText").textContent = body.error || "";
   $("hassError").hidden = !body.homeassistant || body.homeassistant === "connecting";
   $("hassErrorText").textContent = body.homeassistant || "";
+  $("mqttError").hidden = !body.mqtt;
+  $("mqttErrorText").textContent = body.mqtt || "";
   const seen = JSON.stringify(body.shows);
   if (seen === showsSeen) return;
   showsSeen = seen;
@@ -472,6 +485,7 @@ hex.addEventListener("input", () => {
 });
 hex.addEventListener("blur", () => { hex.value = state.color; hex.classList.remove("invalid"); });
 brightness.addEventListener("input", () => change({ brightness: Number(brightness.value) }));
+$("power").addEventListener("click", () => change({ off: !state.off }));
 speed.addEventListener("input", () => change({ speed: Number(speed.value) }));
 
 for (const c of PRESETS) {

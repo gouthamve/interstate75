@@ -57,31 +57,11 @@ func Handler(m *device.Manager) http.Handler {
 	return mux
 }
 
-// show is something a panel can be pinned to.
-type show struct {
-	Name     string `json:"name"`
-	Label    string `json:"label"`
-	App      string `json:"app,omitempty"` // for a screen
-	Rotation bool   `json:"rotation"`
-}
-
 // shows lists the rotations and screens in the config file, and what is
 // wrong with the file if it could not be read after a change.
 func (s server) shows(w http.ResponseWriter, r *http.Request) {
 	live, problem := s.m.Live()
-	out := []show{}
-	for _, name := range live.Config.RotationNames() {
-		out = append(out, show{Name: name, Label: name, Rotation: true})
-	}
-	for _, name := range live.Config.ScreenNames() {
-		app := live.Config.Screens[name].App
-		label := name
-		if name == app {
-			label = apps.Label(app)
-		}
-		out = append(out, show{Name: name, Label: label, App: app})
-	}
-	reply(w, map[string]any{"shows": out, "error": problem, "homeassistant": s.m.HassProblem()})
+	reply(w, map[string]any{"shows": live.Shows(), "error": problem, "homeassistant": s.m.HassProblem(), "mqtt": s.m.MQTTProblem()})
 }
 
 // screen wraps a handler for the uploads of a screen that runs app; the

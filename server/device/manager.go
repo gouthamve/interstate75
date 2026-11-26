@@ -73,6 +73,7 @@ type Manager struct {
 	transit    *transit.Planner
 
 	mu      sync.Mutex
+	mqtt    string // why the broker cannot be used right now
 	devices map[string]*Device
 	updated map[string]push // what each board was last sent, and when
 	saved   []byte
@@ -205,6 +206,21 @@ func (m *Manager) HassProblem() string {
 		return ""
 	}
 	return client.Problem()
+}
+
+// MQTTProblem says why the MQTT broker cannot be used right now; it is ""
+// when it can, and when the config file does not mention one.
+func (m *Manager) MQTTProblem() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mqtt
+}
+
+// SetMQTTProblem records what MQTTProblem reports.
+func (m *Manager) SetMQTTProblem(problem string) {
+	m.mu.Lock()
+	m.mqtt = problem
+	m.mu.Unlock()
 }
 
 // Live returns the config in use and, when the file has since been changed

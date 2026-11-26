@@ -316,3 +316,75 @@ func TestConfigReload(t *testing.T) {
 		t.Error("started with a config file that is wrong")
 	}
 }
+
+func TestOffAndBrightness(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	write := func(text string, age time.Duration) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(path, time.Now(), time.Now().Add(age))
+	}
+	// Settings saved before panels could be switched off.
+	old := `[{"id":"p1","name":"Old","width":8,"height":8,"state":{"pin":"","speed":1,"brightness":40,"color":"#ff0000"}}]`
+	if err := os.WriteFile(filepath.Join(dir, "devices.json"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const screens = "screens: {red: {app: color, color: \"#ff0000\"}}\n"
+	write(screens+"panels: {p1: {default: red, schedule: [{brightness: 10}]}}\n", 0)
+	m, err := NewManager(Options{Dir: dir, FPS: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := m.Get("p1")
+	if d == nil || d.Config().State.Off {
+		t.Fatalf("old settings loaded as %+v", d)
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: showing %+v at %d%%", what, d.Showing(), d.Brightness())
+			}
+		}
+	}
+	until("the schedule's brightness", func() bool { return d.Brightness() == 10 && d.Showing().Screen == "red" })
+
+	// A brightness set by hand holds until the schedule changes.
+	if err := d.Update(map[string]any{"brightness": 80.0}); err != nil {
+		t.Fatal(err)
+	}
+	if d.Brightness() != 80 {
+		t.Errorf("brightness %d straight after setting 80", d.Brightness())
+	}
+	time.Sleep(100 * time.Millisecond)
+	if d.Brightness() != 80 {
+		t.Errorf("brightness %d: the schedule took it back", d.Brightness())
+	}
+	write(screens+"panels: {p1: {default: red, schedule: [{brightness: 20}]}}\n", time.Second)
+	m.loadConfig()
+	until("the new schedule's brightness", func() bool { return d.Brightness() == 20 })
+
+	// Off keeps the pin, and is remembered.
+	if err := d.Update(map[string]any{"off": true}); err != nil {
+		t.Fatal(err)
+	}
+	if d.Update(map[string]any{"off": "yes"}) == nil {
+		t.Error("off accepted something that is not true or false")
+	}
+	until("off", func() bool { return d.Showing().Why == "off" && d.Showing().Screen == "off" })
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := NewManager(Options{Dir: dir, FPS: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := again.Get("p1").Config().State; !state.Off || state.Brightness != 80 {
+		t.Errorf("reloaded %+v", state)
+	}
+	d.Update(map[string]any{"off": false})
+	until("on again", func() bool { return d.Showing().Screen == "red" })
+}

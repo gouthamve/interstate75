@@ -248,3 +248,45 @@ func TestNoticeAndReload(t *testing.T) {
 		t.Errorf("base made %d times, want 4", w.made["base"])
 	}
 }
+
+func TestOff(t *testing.T) {
+	w := newWorld(t)
+	w.screen("day", 1, false)
+	w.screen("alarm", 2, true)
+	w.screen("banner", 3, true).Urgent = config.Overlay
+	ten := 10
+	w.cfg.Panels["p"] = &config.Panel{Default: "day", Watch: []string{"alarm", "banner"}, Schedule: []config.Entry{
+		{Show: "day"},
+		{Brightness: &ten},
+	}}
+	if info := w.after(0, "day", "schedule"); info.Entry != 1 || info.Brightness != 10 {
+		t.Errorf("brightness %d from entry %d", info.Brightness, info.Entry)
+	}
+	off := func() Info {
+		return w.d.Draw(Input{Now: w.now, Dt: 0.05, Config: w.cfg, Panel: "p", Pin: w.pin, Off: true}, w.f)
+	}
+
+	// Off beats the schedule and the pin.
+	w.pin = "day"
+	if info := off(); info.Screen != "off" || info.Why != "off" || w.f.Pix[0] != 0 {
+		t.Errorf("off shows %+v, pixel %x", info, w.f.Pix[0])
+	}
+	// Urgent screens and notices still appear.
+	*w.status["banner"] = apps.Urgent
+	if info := off(); info.Screen != "off" || len(info.Over) != 1 || w.f.Pix[0] != 3 || w.f.Pix[1] != 0 {
+		t.Errorf("overlay while off: %+v, pixels %x %x", info, w.f.Pix[0], w.f.Pix[1])
+	}
+	*w.status["banner"] = apps.Hidden
+	*w.status["alarm"] = apps.Urgent
+	if info := off(); info.Screen != "alarm" || info.Why != "urgent" || w.f.Pix[1] != 2 {
+		t.Errorf("takeover while off: %+v", info)
+	}
+	*w.status["alarm"] = apps.Hidden
+	w.d.Notify(Notice{Text: "hi", Colour: 0xffffff, Until: w.now.Add(time.Minute)})
+	if info := off(); info.Why != "notice" {
+		t.Errorf("notice while off: %+v", info)
+	}
+	// And the pin is still there afterwards.
+	w.d.Notify(Notice{})
+	w.after(0, "day", "pinned")
+}

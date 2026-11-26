@@ -51,11 +51,11 @@ func TestAPI(t *testing.T) {
 		t.Error("control page not served")
 	}
 	var shows struct {
-		Shows []show
+		Shows []device.Show
 		Error string
 	}
 	call(t, "GET", srv.URL+"/api/shows", nil, 200, &shows)
-	if len(shows.Shows) != 8 || shows.Shows[0] != (show{Name: "fire", Label: "Fireplace", App: "fire"}) || shows.Error != "" {
+	if len(shows.Shows) != 8 || shows.Shows[0] != (device.Show{Name: "fire", Label: "Fireplace", App: "fire"}) || shows.Error != "" {
 		t.Errorf("shows %+v", shows)
 	}
 

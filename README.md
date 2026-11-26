@@ -77,9 +77,12 @@ What a panel shows is decided in this order:
 
 1. A notice sent through the API (below).
 2. An urgent screen with `urgent: takeover`, from `watch` or the rotation. Urgent screens with `urgent: overlay` are drawn as a banner over whatever else is showing.
-3. What is picked on the control page, until **Auto** is picked again. A panel that the file does not list shows only this.
-4. The first matching `schedule` entry.
-5. `default`.
+3. Nothing, while the panel is switched off on the control page or from Home Assistant.
+4. What is picked on the control page, until **Auto** is picked again. A panel that the file does not list shows only this.
+5. The first matching `schedule` entry.
+6. `default`.
+
+A brightness set by hand, on the control page or from Home Assistant, takes over from the schedule's until the schedule moves on to another entry.
 
 So `trip` above never appears in a rotation, because it is only watched, and stays out of the way until half an hour before the last connection that gets you to the next event in time. From then until the event starts it puts the line to take along the bottom of whatever is showing, with the minutes left to set off for that connection and the ones before it. Once none arrives in time it shows the next ones anyway, in red. To have music take the panel over instead of waiting for its turn, give `playing` `eager: true` and add it to `watch`. A schedule entry's `watch` limits a screen like that to part of the day.
 
@@ -101,6 +104,23 @@ rest_command:
     content_type: application/json
     payload: '{"text": "{{ text }}", "color": "#ff3b30", "seconds": 20, "as": "overlay"}'
 ```
+
+To control the panels from Home Assistant, name the MQTT broker it uses (the Mosquitto add-on, with the MQTT integration set up, is enough):
+
+```yaml
+mqtt:
+  url: mqtt://homeassistant.local:1883
+  username: i75
+  password_file: mqtt-password   # or password: ...
+```
+
+Each board then appears in Home Assistant by itself, as a device with:
+
+- a light: on, off and brightness. Off leaves the panel dark except for notices and urgent screens, and remembers what was picked for when it is turned on again;
+- **Screen**: the rotation or screen to show, or **Auto** to follow the schedule, as on the control page;
+- **Showing**: what is on the panel now, with the reason as an attribute.
+
+They are unavailable while the board or the server is not connected. Preview panels are left out. `discovery_prefix` is only needed if Home Assistant's is not `homeassistant`. While the broker cannot be reached the control page says so.
 
 ## Boards
 

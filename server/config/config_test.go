@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,6 +55,23 @@ func TestParse(t *testing.T) {
 	again, _ := Parse([]byte(strings.Replace(sample, "0.5", "0.6", 1)), "")
 	if again.Screens["clock"].Key != c.Screens["clock"].Key || again.Screens["fire"].Key == c.Screens["fire"].Key {
 		t.Error("keys do not follow the settings")
+	}
+}
+
+func TestMQTT(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("hunter2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse([]byte("mqtt: {url: \"mqtt://broker:1883\", username: i75, password_file: secret}"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (MQTT{URL: "mqtt://broker:1883", Username: "i75", Password: "hunter2", PasswordFile: "secret", Discovery: "homeassistant"}); *c.MQTT != want {
+		t.Errorf("mqtt %+v", *c.MQTT)
+	}
+	if c, _ := Parse([]byte(sample), ""); c.MQTT != nil {
+		t.Error("a broker nobody asked for")
 	}
 }
 
@@ -118,6 +136,10 @@ func TestErrors(t *testing.T) {
 		"panels: {p: {watch: [nope]}}":                                    "watch",
 		"homeassistant: {url: \"http://ha\"}":                             "token",
 		"homeassistant: {token: x}":                                       "url is missing",
+		"mqtt: {username: x}":                                             "mqtt: url",
+		"mqtt: {url: \"broker:1883\"}":                                    "mqtt: url",
+		"mqtt: {url: \"mqtt://broker\", password_file: nope}":             "password_file",
+		"mqtt: {url: \"mqtt://broker\", discovery_prefix: \"ha/#\"}":      "discovery_prefix",
 	} {
 		if _, err := Parse([]byte(config), ""); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s\n\tgot %v, want an error mentioning %q", config, err, want)

@@ -28,10 +28,14 @@ const (
 type State struct {
 	// Pin is the screen or rotation to show whatever the schedule says;
 	// "" follows the schedule.
-	Pin        string  `json:"pin"`
-	Speed      float64 `json:"speed"`
-	Brightness int     `json:"brightness"` // unless the schedule sets one
-	Color      string  `json:"color"`      // for screens without a colour of their own
+	Pin   string  `json:"pin"`
+	Speed float64 `json:"speed"`
+	// Brightness applies unless the schedule sets one; changing it takes
+	// over from the schedule until the schedule next changes its mind.
+	Brightness int    `json:"brightness"`
+	Color      string `json:"color"` // for screens without a colour of their own
+	// Off leaves the panel dark but for notices and urgent screens.
+	Off bool `json:"off"`
 }
 
 var defaultState = State{Pin: "fire", Speed: 1, Brightness: 50, Color: "#ff7a18"}
@@ -42,6 +46,32 @@ type Live struct {
 	Config  *config.Config
 	Hass    apps.Sources
 	Transit apps.Planner
+}
+
+// Show is something a panel can be pinned to.
+type Show struct {
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	App      string `json:"app,omitempty"` // for a screen
+	Rotation bool   `json:"rotation"`
+}
+
+// Shows lists the rotations and screens in the config file, in the order
+// they were written.
+func (l *Live) Shows() []Show {
+	out := []Show{}
+	for _, name := range l.Config.RotationNames() {
+		out = append(out, Show{Name: name, Label: name, Rotation: true})
+	}
+	for _, name := range l.Config.ScreenNames() {
+		app := l.Config.Screens[name].App
+		label := name
+		if name == app {
+			label = apps.Label(app)
+		}
+		out = append(out, Show{Name: name, Label: label, App: app})
+	}
+	return out
 }
 
 // Config is what is remembered about a panel between runs.
@@ -85,12 +115,14 @@ type Device struct {
 	fps  int
 	live *atomic.Pointer[Live]
 
-	mu      sync.Mutex
-	cfg     Config
-	showing director.Info
-	stats   Stats
-	board   proto.Hello // what the connected board last said about itself
-	subs    map[chan []byte]struct{}
+	mu         sync.Mutex
+	cfg        Config
+	manual     bool // Brightness was changed, and holds against the schedule
+	brightness int  // what the panel was last drawn at
+	showing    director.Info
+	stats      Stats
+	board      proto.Hello // what the connected board last said about itself
+	subs       map[chan []byte]struct{}
 
 	events chan event
 	quit   chan struct{}
@@ -120,6 +152,21 @@ func (d *Device) Showing() director.Info {
 	return d.showing
 }
 
+// Brightness is what the panel is shown at, 0-100: the schedule's, or the
+// panel's own.
+func (d *Device) Brightness() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.brightness
+}
+
+// Board is what the connected board last said about itself.
+func (d *Device) Board() proto.Hello {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.board
+}
+
 func (d *Device) Config() Config {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -137,17 +184,21 @@ func (d *Device) Stats() Stats {
 func (d *Device) Update(changes map[string]any) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	cfg := d.cfg
+	cfg, manual := d.cfg, d.manual
 	for key, value := range changes {
 		number, isNumber := value.(float64)
 		text, isText := value.(string)
+		flag, isFlag := value.(bool)
 		switch {
+		case key == "off" && isFlag:
+			cfg.State.Off = flag
 		case key == "pin" && isText && (text == "" || d.live.Load().Config.Has(text)):
 			cfg.State.Pin = text
 		case key == "speed" && isNumber:
 			cfg.State.Speed = min(3, max(0.1, number))
 		case key == "brightness" && isNumber:
 			cfg.State.Brightness = int(min(100, max(0, number)))
+			manual = true
 		case key == "color" && isText && validColour(text):
 			cfg.State.Color = text
 		case key == "name" && isText && text != "" && len(text) <= 40:
@@ -156,7 +207,10 @@ func (d *Device) Update(changes map[string]any) error {
 			return fmt.Errorf("bad value for %s", key)
 		}
 	}
-	d.cfg = cfg
+	d.cfg, d.manual = cfg, manual
+	if manual {
+		d.brightness = cfg.State.Brightness
+	}
 	return nil
 }
 
@@ -257,6 +311,7 @@ func (d *Device) run() {
 		cur        []uint16
 		dirty      bool // cur has not been offered to the panel yet
 		brightness int
+		scheduled  = [2]int{-2} // the schedule entry that last set the brightness, and to what
 		last       = time.Now()
 		statsAt    = time.Now()
 		logAt      = time.Now()
@@ -347,13 +402,22 @@ func (d *Device) run() {
 			info := show.Draw(director.Input{
 				Now: now, Dt: dt * cfg.State.Speed,
 				Config: live.Config, Hass: live.Hass, Transit: live.Transit,
-				Dir: d.dir, Panel: d.id, Pin: cfg.State.Pin, Accent: colour,
+				Dir: d.dir, Panel: d.id, Pin: cfg.State.Pin, Off: cfg.State.Off, Accent: colour,
 			}, frame)
-			brightness = cfg.State.Brightness
-			if info.Brightness >= 0 {
+			d.mu.Lock()
+			// A brightness set by hand holds until the schedule moves to
+			// another entry, or the entry is rewritten.
+			if now := [2]int{info.Entry, info.Brightness}; now != scheduled {
+				if scheduled[0] != -2 {
+					d.manual = false
+				}
+				scheduled = now
+			}
+			brightness = d.cfg.State.Brightness
+			if info.Brightness >= 0 && !d.manual {
 				brightness = info.Brightness
 			}
-			d.mu.Lock()
+			d.brightness = brightness
 			d.showing = info
 			d.mu.Unlock()
 			cur = frame.Pack565(cur)

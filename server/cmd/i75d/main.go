@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/gouthamve/interstate75/server/device"
+	"github.com/gouthamve/interstate75/server/mqtt"
 	"github.com/gouthamve/interstate75/server/web"
 )
 
@@ -39,6 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 	go func() { log.Fatal(m.Serve(l)) }()
+	go mqtt.Run(m)
 
 	log.Printf("control page on %s, boards on %s", *httpAddr, *panelAddr)
 	log.Fatal(http.ListenAndServe(*httpAddr, web.Handler(m)))

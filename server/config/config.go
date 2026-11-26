@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,6 +31,7 @@ const (
 
 type Config struct {
 	HomeAssistant *HomeAssistant      `yaml:"homeassistant"`
+	MQTT          *MQTT               `yaml:"mqtt"`
 	Screens       map[string]*Screen  `yaml:"screens"`
 	Rotations     map[string][]Item   `yaml:"rotations"`
 	Panels        map[string]*Panel   `yaml:"panels"`
@@ -40,6 +42,16 @@ type HomeAssistant struct {
 	URL       string `yaml:"url"`
 	Token     string `yaml:"token"`
 	TokenFile string `yaml:"token_file"` // relative to the config file
+}
+
+// MQTT is the broker the panels are announced to Home Assistant through.
+type MQTT struct {
+	URL          string `yaml:"url"` // mqtt://host:1883, or mqtts:// for TLS
+	Username     string `yaml:"username"`
+	Password     string `yaml:"password"`
+	PasswordFile string `yaml:"password_file"` // relative to the config file
+	// Discovery is the topic Home Assistant looks for devices under.
+	Discovery string `yaml:"discovery_prefix"`
 }
 
 // Screen is an app with its settings.
@@ -212,7 +224,7 @@ func (e Entry) Matches(t time.Time) bool {
 }
 
 // Parse reads and checks a config file's contents. dir is where a relative
-// token_file is looked for.
+// token_file or password_file is looked for.
 func Parse(data []byte, dir string) (*Config, error) {
 	c := &Config{}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -311,6 +323,29 @@ func Parse(data []byte, dir string) (*Config, error) {
 		}
 		if ha.Token == "" {
 			return nil, errors.New("homeassistant: give a token or a token_file")
+		}
+	}
+	if mq := c.MQTT; mq != nil {
+		u, err := url.Parse(mq.URL)
+		if err != nil || u.Host == "" || !slices.Contains([]string{"mqtt", "mqtts", "tcp", "ssl", "ws", "wss"}, u.Scheme) {
+			return nil, errors.New("mqtt: url must look like mqtt://host:1883")
+		}
+		if mq.PasswordFile != "" {
+			path := mq.PasswordFile
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(dir, path)
+			}
+			password, err := os.ReadFile(path)
+			if err != nil {
+				return nil, fmt.Errorf("mqtt: password_file: %w", err)
+			}
+			mq.Password = strings.TrimSpace(string(password))
+		}
+		if mq.Discovery == "" {
+			mq.Discovery = "homeassistant"
+		}
+		if strings.ContainsAny(mq.Discovery, "#+ ") || strings.HasSuffix(mq.Discovery, "/") {
+			return nil, errors.New("mqtt: discovery_prefix must be a plain topic")
 		}
 	}
 	return c, nil
