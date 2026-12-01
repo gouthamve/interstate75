@@ -1,5 +1,10 @@
 # interstate75
 
+> [!WARNING]
+> **This project was vibecoded.** Nearly all of the code, firmware, docs and 3D models here were written by an AI coding assistant (Claude), with a human steering, testing on real hardware and occasionally reading the diffs. It runs the panels in my home, and that is the extent of its quality guarantee.
+>
+> Expect rough edges, odd design choices and bugs nobody has found yet. There is **no authentication** on the server, so keep it on a trusted network. Read the code before you trust it with anything you care about, don't use it as an example of how things should be done, and don't expect support. Issues and PRs are welcome but may sit for a while.
+
 LED matrix panels driven by Pimoroni Interstate 75 W (RP2350) boards, with everything they show drawn by one server. Each board runs a small firmware that connects to the server over WiFi and displays the frames it is sent. Screens, settings, GIFs and photos live on the server, so adding a screen or a panel never means reflashing a board.
 
 ```
@@ -221,3 +226,7 @@ for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/a
 | `hardware/` | Printable stands and panel connectors |
 
 `make test` runs the server's tests. `make firmware-test` checks the firmware's decoders, on this computer, against the same bytes the server's encoder tests use.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). `firmware/src/hub75.pio` is derived from the Raspberry Pi Pico examples and keeps its BSD-3-Clause notice. The Pico SDK in `third_party/pico-sdk` is under its own license.
