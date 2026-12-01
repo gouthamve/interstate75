@@ -1,6 +1,6 @@
 // Package hass keeps a copy of what Home Assistant knows: every entity's
-// state, kept current over its WebSocket API, and the pictures and calendar
-// events that apps ask for.
+// state, kept current over its WebSocket API, and the pictures, calendar
+// events and to-do lists that apps ask for.
 package hass
 
 import (
@@ -32,9 +32,9 @@ const (
 	maxImages    = 16
 	maxImageSize = 20 << 20 // bytes
 	imageRetry   = 30 * time.Second
-	eventsEvery  = 2 * time.Minute
-	eventsStale  = 15 * time.Minute // events this old are not shown
-	eventsIdle   = 10 * time.Minute // calendars nobody asks about are dropped
+	feedEvery    = 2 * time.Minute  // calendars and to-do lists are fetched again
+	feedStale    = 15 * time.Minute // what is this old is not shown
+	feedIdle     = 10 * time.Minute // what nobody asks about is dropped
 	eventsAhead  = 24 * time.Hour
 )
 
@@ -44,12 +44,20 @@ type picture struct {
 	used    time.Time
 }
 
-type calendar struct {
-	events  []apps.Event
-	fetched time.Time
-	tried   time.Time
-	asked   time.Time
+// feed is a calendar or a to-do list that apps ask about.
+type feed struct {
+	kind, id string // kind is calendarFeed or todoFeed
+	items    any    // []apps.Event or []apps.Todo
+	seen     string // the entity's state when it was last fetched
+	fetched  time.Time
+	tried    time.Time
+	asked    time.Time
 }
+
+const (
+	calendarFeed = "calendar"
+	todoFeed     = "todo"
+)
 
 // Client is a connection to one Home Assistant. It implements apps.Sources.
 type Client struct {
@@ -59,14 +67,14 @@ type Client struct {
 	stop  context.CancelFunc
 
 	retry time.Duration // before reconnecting, doubling up to 30 times this
-	poll  time.Duration // between checks for calendars that are due
+	poll  time.Duration // between checks for feeds that are due
 
 	mu        sync.Mutex
 	connected bool
 	problem   string
 	states    map[string]apps.Entity
 	pictures  map[string]*picture
-	calendars map[string]*calendar
+	feeds     map[string]*feed // by kind and id
 }
 
 // New connects to the Home Assistant at base (such as
@@ -77,7 +85,7 @@ func New(base, token string) (*Client, error) {
 }
 
 // dial is New with the waits between connection attempts and between
-// looks at the calendars, which tests shorten.
+// looks at the feeds, which tests shorten.
 func dial(base, token string, retry, poll time.Duration) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -89,10 +97,10 @@ func dial(base, token string, retry, poll time.Duration) (*Client, error) {
 		http:  &http.Client{Timeout: 20 * time.Second},
 		retry: retry, poll: poll,
 		problem:  "connecting",
-		pictures: map[string]*picture{}, calendars: map[string]*calendar{},
+		pictures: map[string]*picture{}, feeds: map[string]*feed{},
 	}
 	go c.run(ctx)
-	go c.pollCalendars(ctx)
+	go c.pollFeeds(ctx)
 	return c, nil
 }
 
@@ -272,6 +280,11 @@ func (c *Client) Entity(id string) (apps.Entity, bool) {
 // get fetches a Home Assistant path, or a full URL. The token is sent only
 // to Home Assistant itself.
 func (c *Client) get(ctx context.Context, ref string) ([]byte, error) {
+	return c.request(ctx, "GET", ref, nil)
+}
+
+// request is get with any method, and a JSON body if one is given.
+func (c *Client) request(ctx context.Context, method, ref string, body []byte) ([]byte, error) {
 	u, err := c.base.Parse(ref)
 	if err != nil {
 		return nil, err
@@ -279,9 +292,16 @@ func (c *Client) get(ctx context.Context, ref string) ([]byte, error) {
 	if !strings.HasPrefix(ref, "http://") && !strings.HasPrefix(ref, "https://") {
 		u.Path = c.base.Path + u.Path
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	var content io.Reader
+	if body != nil {
+		content = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), content)
 	if err != nil {
 		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	if u.Scheme == c.base.Scheme && u.Host == c.base.Host {
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -353,47 +373,67 @@ func decode(data []byte) (image.Image, error) {
 }
 
 func (c *Client) Events(id string) []apps.Event {
+	events, _ := c.cached(calendarFeed, id).([]apps.Event)
+	return events
+}
+
+func (c *Client) Todos(id string) []apps.Todo {
+	todos, _ := c.cached(todoFeed, id).([]apps.Todo)
+	return todos
+}
+
+// cached is what was last fetched of a feed, or nil if that is too old or
+// it has not been fetched yet; asking keeps the feed being fetched.
+func (c *Client) cached(kind, id string) any {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	cal := c.calendars[id]
-	if cal == nil {
-		cal = &calendar{}
-		c.calendars[id] = cal
+	key := kind + " " + id
+	fd := c.feeds[key]
+	if fd == nil {
+		fd = &feed{kind: kind, id: id}
+		c.feeds[key] = fd
 	}
-	cal.asked = now
-	if now.Sub(cal.fetched) > eventsStale {
+	fd.asked = now
+	if now.Sub(fd.fetched) > feedStale {
 		return nil
 	}
-	return cal.events
+	return fd.items
 }
 
-// pollCalendars keeps the events of the calendars apps ask about fresh.
-func (c *Client) pollCalendars(ctx context.Context) {
+// pollFeeds keeps the feeds apps ask about fresh: every few minutes, and
+// as soon as the entity's state changes (a to-do list's is how many items
+// are open, so ticking one off shows at once).
+func (c *Client) pollFeeds(ctx context.Context) {
 	for {
 		now := time.Now()
-		var due []string
+		var due []*feed
 		c.mu.Lock()
-		for id, cal := range c.calendars {
+		for key, fd := range c.feeds {
+			state := c.states[fd.id].State
 			switch {
-			case now.Sub(cal.asked) > eventsIdle:
-				delete(c.calendars, id)
-			case now.Sub(cal.tried) >= eventsEvery || cal.tried.IsZero():
-				cal.tried = now
-				due = append(due, id)
+			case now.Sub(fd.asked) > feedIdle:
+				delete(c.feeds, key)
+			case fd.tried.IsZero() || now.Sub(fd.tried) >= feedEvery || state != fd.seen:
+				fd.tried, fd.seen = now, state
+				due = append(due, fd)
 			}
 		}
 		c.mu.Unlock()
-		for _, id := range due {
-			events, err := c.fetchEvents(ctx, id, now)
+		for _, fd := range due {
+			var items any
+			var err error
+			if fd.kind == todoFeed {
+				items, err = c.fetchTodos(ctx, fd.id)
+			} else {
+				items, err = c.fetchEvents(ctx, fd.id, now)
+			}
 			if err != nil {
-				log.Printf("home assistant: %s: %v", id, err)
+				log.Printf("home assistant: %s: %v", fd.id, err)
 				continue
 			}
 			c.mu.Lock()
-			if cal := c.calendars[id]; cal != nil {
-				cal.events, cal.fetched = events, now
-			}
+			fd.items, fd.fetched = items, now
 			c.mu.Unlock()
 		}
 		select {
@@ -448,4 +488,45 @@ func (c *Client) fetchEvents(ctx context.Context, id string, now time.Time) ([]a
 	}
 	slices.SortFunc(events, func(a, b apps.Event) int { return a.Start.Compare(b.Start) })
 	return events, nil
+}
+
+// fetchTodos asks for a to-do list's open items.
+func (c *Client) fetchTodos(ctx context.Context, id string) ([]apps.Todo, error) {
+	body, _ := json.Marshal(map[string]any{"entity_id": id, "status": []string{"needs_action"}})
+	data, err := c.request(ctx, "POST", "/api/services/todo/get_items?return_response", body)
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		Response map[string]struct {
+			Items []struct {
+				Summary string `json:"summary"`
+				Status  string `json:"status"`
+				Due     string `json:"due"`
+			} `json:"items"`
+		} `json:"service_response"`
+	}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return nil, err
+	}
+	list, ok := reply.Response[id]
+	if !ok {
+		return nil, errors.New("not a to-do list")
+	}
+	todos := []apps.Todo{}
+	for _, item := range list.Items {
+		if item.Status == "completed" {
+			continue
+		}
+		todo := apps.Todo{Summary: item.Summary}
+		due := when{Date: item.Due} // a day, or a time
+		if len(item.Due) > len(time.DateOnly) {
+			due = when{DateTime: item.Due}
+		}
+		if t, allDay, err := due.time(); err == nil && item.Due != "" {
+			todo.Due, todo.AllDay = t, allDay
+		}
+		todos = append(todos, todo)
+	}
+	return todos, nil
 }

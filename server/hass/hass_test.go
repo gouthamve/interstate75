@@ -22,6 +22,8 @@ type fake struct {
 	mu     sync.Mutex
 	conns  []*websocket.Conn
 	events string // what the calendar returns
+	todos  string // the items todo.home returns
+	lists  int    // times todo.home was fetched
 	asked  int    // pictures served
 }
 
@@ -50,6 +52,21 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		w.Write([]byte(f.events))
+	case "/api/services/todo/get_items":
+		var body struct {
+			Entity string   `json:"entity_id"`
+			Status []string `json:"status"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if r.Method != "POST" || !r.URL.Query().Has("return_response") || body.Entity != "todo.home" ||
+			len(body.Status) != 1 || body.Status[0] != "needs_action" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.lists++
+		w.Write([]byte(`{"changed_states":[],"service_response":{"todo.home":{"items":` + f.todos + `}}}`))
 	default:
 		http.NotFound(w, r)
 	}
@@ -206,4 +223,44 @@ func TestImagesAndEvents(t *testing.T) {
 		events[2].End.Sub(events[2].Start) != time.Hour {
 		t.Errorf("events %+v", events)
 	}
+}
+
+func TestTodos(t *testing.T) {
+	f := &fake{t: t, todos: `[
+		{"summary":"Buy milk","uid":"1","status":"needs_action","due":"2026-11-25"},
+		{"summary":"Call","uid":"2","status":"needs_action","due":"2026-11-25T10:00:00+01:00","description":"about the heating"},
+		{"summary":"Someday","uid":"3","status":"needs_action"},
+		{"summary":"Done","uid":"4","status":"completed","due":"2026-11-25"}]`}
+	c := start(t, f, "secret")
+
+	if c.Todos("todo.home") != nil {
+		t.Error("items were ready before they were fetched")
+	}
+	eventually(t, "the items", func() bool { return len(c.Todos("todo.home")) == 3 })
+	todos := c.Todos("todo.home")
+	milk, call, someday := todos[0], todos[1], todos[2]
+	if milk.Summary != "Buy milk" || !milk.AllDay || milk.Due.Format(time.DateOnly) != "2026-11-25" || milk.Due.Hour() != 0 {
+		t.Errorf("milk %+v", milk)
+	}
+	if call.AllDay || !call.Due.Equal(time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("call %+v", call)
+	}
+	if !someday.Due.IsZero() {
+		t.Errorf("someday %+v", someday)
+	}
+
+	// Ticking one off changes the list's count, and it is fetched again
+	// at once rather than in a few minutes.
+	f.mu.Lock()
+	fetched := f.lists
+	f.todos = `[{"summary":"Call","uid":"2","status":"needs_action"}]`
+	f.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	f.mu.Lock()
+	if f.lists != fetched {
+		t.Error("fetched again with nothing changed")
+	}
+	f.mu.Unlock()
+	f.change("todo.home", `{"entity_id":"todo.home","state":"1","attributes":{}}`)
+	eventually(t, "the list fetched again", func() bool { return len(c.Todos("todo.home")) == 1 })
 }

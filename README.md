@@ -70,6 +70,7 @@ panels:
 | `pics` | Uploaded photos in turn | `hold` (time on each, default `5s`) |
 | `nowplaying` | Album art, title and artist while a media player is playing; nothing otherwise | `entity` (required), `text: false` to show the art alone |
 | `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (a departures sensor, or a list of them) or `stop` (a stop's name or Transitous id), one of them required; `within` (how far ahead to look, default `1h`); with `stop`, `lines` (only these, e.g. `[M10]`) and `walk` (the walk to the stop: leaves out departures sooner than this, and colours the minutes green when there are under 3 minutes to spare before setting off, amber when it is time to go) |
+| `todo` | What is to be done today on a Home Assistant to-do list (such as a Todoist project, through the Todoist integration), as Todoist's Today shows it: overdue items first, marked red, then today's; items without a due date are left out. A page at a time when they do not all fit; nothing when nothing is due | `entity` (required: the list, e.g. `todo.home`), `color` |
 | `journey` | How to get to the next calendar event that has a location by public transport: the line to take and the minutes left to set off, for the last connections that arrive in time. Nothing until it is nearly time; urgent from then until the event starts | `calendar` (required), `from` (required: the address or stop journeys start from), `before` (how long ahead of the last connection it appears, default `30m`), `early` (how long before the start to be there, default `5m`) |
 | `bench` | Noise, for measuring the link | |
 
@@ -100,7 +101,7 @@ With `stop` instead, `departures` needs no Home Assistant: it asks [Transitous](
 
 ### Home Assistant
 
-`homeassistant` takes the `url` and a long-lived access token (from your profile page in Home Assistant), either as `token` or in a `token_file` next to the config file. The server follows every entity's state over the WebSocket API, so changes show within a frame, and fetches album art and calendar events as screens ask for them. While Home Assistant cannot be reached the control page says so and the screens that depend on it have nothing to show.
+`homeassistant` takes the `url` and a long-lived access token (from your profile page in Home Assistant), either as `token` or in a `token_file` next to the config file. The server follows every entity's state over the WebSocket API, so changes show within a frame, and fetches album art, calendar events and to-do lists as screens ask for them. A to-do list is fetched again as soon as its count of open items changes, so an item ticked off goes at once. While Home Assistant cannot be reached the control page says so and the screens that depend on it have nothing to show.
 
 Anything Home Assistant can decide can also be sent to the panels as a notice from an automation:
 
@@ -219,7 +220,7 @@ for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/a
 | `server/config/` | The config file: screens, rotations, schedules |
 | `server/director/` | What each panel shows from moment to moment |
 | `server/apps/` | The apps, plus GIF and photo storage |
-| `server/hass/` | The server's copy of Home Assistant's state, pictures and calendars |
+| `server/hass/` | The server's copy of Home Assistant's state, pictures, calendars and to-do lists |
 | `server/transit/` | Journeys from the VBB API and departures from Transitous, remembered between frames |
 | `server/canvas/` | What apps draw on |
 | `server/web/` | Control page and API |

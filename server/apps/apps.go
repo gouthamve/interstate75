@@ -129,6 +129,13 @@ type Event struct {
 	Location   string
 }
 
+// Todo is an open item on a to-do list.
+type Todo struct {
+	Summary string
+	Due     time.Time // zero when it has no due date
+	AllDay  bool      // due on a day (midnight, local time) rather than at a time
+}
+
 // Sources is the outside world as apps see it. Every method returns at
 // once with what is known; nothing here waits for the network.
 type Sources interface {
@@ -140,6 +147,8 @@ type Sources interface {
 	Image(url string) image.Image
 	// Events lists a calendar's coming day, soonest first.
 	Events(calendar string) []Event
+	// Todos lists a to-do list's open items, in the list's order.
+	Todos(list string) []Todo
 }
 
 // NoSources is what apps get when Home Assistant is not configured.
@@ -148,6 +157,7 @@ type NoSources struct{}
 func (NoSources) Entity(string) (Entity, bool) { return Entity{}, false }
 func (NoSources) Image(string) image.Image     { return nil }
 func (NoSources) Events(string) []Event        { return nil }
+func (NoSources) Todos(string) []Todo          { return nil }
 
 // Ride is one tram, train or bus of a journey.
 type Ride struct {
@@ -249,6 +259,7 @@ var All = []Entry{
 	entry("nowplaying", "Now playing", newNowPlaying),
 	entry("departures", "Departures", newDepartures),
 	entry("journey", "Journey", newJourney),
+	entry("todo", "To-do", newTodo),
 	entry("bench", "Benchmark", func(Env, none) App { return bench{} }),
 	entry("off", "Off", func(Env, none) App { return off{} }),
 }

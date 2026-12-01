@@ -33,6 +33,7 @@ var required = map[string]string{
 	"nowplaying": "entity: media_player.hifi",
 	"departures": "entity: sensor.stop",
 	"journey":    "calendar: calendar.home\nfrom: Home Street 1",
+	"todo":       "entity: todo.home",
 }
 
 // build makes the named app with as few settings as it accepts, in a house
@@ -60,11 +61,13 @@ type house struct {
 	entities map[string]Entity
 	images   map[string]image.Image
 	events   map[string][]Event
+	todos    map[string][]Todo
 }
 
 func (h *house) Entity(id string) (Entity, bool) { e, ok := h.entities[id]; return e, ok }
 func (h *house) Image(url string) image.Image    { return h.images[url] }
 func (h *house) Events(id string) []Event        { return h.events[id] }
+func (h *house) Todos(id string) []Todo          { return h.todos[id] }
 
 func newHouse() *house {
 	art := image.NewRGBA(image.Rect(0, 0, 64, 64))
@@ -94,12 +97,27 @@ func newHouse() *house {
 			{Start: testNow.Add(40 * time.Minute), Summary: "Dentist", Location: "High Street"},
 			{Start: testNow.Add(3 * time.Hour), Summary: "Dinner"},
 		}},
+		todos: map[string][]Todo{"todo.home": {
+			{Summary: "Someday"},
+			{Summary: "Water the plants", Due: day(-1), AllDay: true},
+			{Summary: "Buy milk", Due: day(0), AllDay: true},
+			{Summary: "Call the landlord about the heating", Due: testNow.Add(-4 * time.Hour)},
+			{Summary: "Pay rent", Due: testNow.Add(3 * time.Hour)},
+			{Summary: "Book flights", Due: day(1), AllDay: true},
+			{Summary: "Early tomorrow", Due: testNow.Add(10 * time.Hour)},
+		}},
 	}
 }
 
 // testNow is when the house's calendar and timetable were written: the
 // dentist is in 40 minutes.
 var testNow = time.Date(2026, 11, 24, 14, 50, 0, 0, time.UTC)
+
+// day is midnight local time, days from testNow's day, as Home Assistant
+// gives the due date of a whole-day item.
+func day(days int) time.Time {
+	return time.Date(testNow.Year(), testNow.Month(), testNow.Day()+days, 0, 0, 0, 0, time.Local)
+}
 
 // snapshot saves a frame to $I75_SNAPSHOTS, if set, for looking at.
 func snapshot(t *testing.T, name string, f *canvas.Frame) {
@@ -647,5 +665,69 @@ func TestJourney(t *testing.T) {
 		if _, err := Parse("journey", []byte(bad)); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
+	}
+}
+
+func TestTodo(t *testing.T) {
+	h := newHouse()
+	now := testNow
+	env := Env{W: 64, H: 64, Hass: h, Now: func() time.Time { return now }}
+	app := build(t, "todo", env).(*todo)
+
+	list := func() string {
+		var got []string
+		for _, it := range app.today() {
+			s := it.summary
+			if it.overdue {
+				s += "!"
+			}
+			got = append(got, s)
+		}
+		return strings.Join(got, ", ")
+	}
+	if got := list(); got != "Water the plants!, Call the landlord about the heating!, Buy milk, Pay rent" {
+		t.Errorf("today: %s", got)
+	}
+	if StatusOf(app) != Normal {
+		t.Error("not shown with things to do")
+	}
+
+	f := canvas.New(64, 64)
+	app.Step(0.05, f)
+	snapshot(t, "todo", f)
+	if f.Pix[(canvas.SmallH+3)*64] != overdueRed {
+		t.Error("the first item is not marked overdue")
+	}
+	first := slices.Clone(f.Pix)
+
+	// Four items do not fit on 64x32: the page turns.
+	small := build(t, "todo", Env{W: 64, H: 32, Hass: h, Now: env.Now})
+	f = canvas.New(64, 32)
+	small.Step(0.05, f)
+	snapshot(t, "todo-64x32", f)
+	page := slices.Clone(f.Pix)
+	small.Step(todoPage, f)
+	snapshot(t, "todo-64x32-next", f)
+	if slices.Equal(page, f.Pix) {
+		t.Error("the page did not turn")
+	}
+	f = canvas.New(64, 64)
+	app.Step(todoPage, f)
+	if !slices.Equal(first, f.Pix) {
+		t.Error("everything fits on 64x64, but the page turned")
+	}
+
+	// Late at night the rent is overdue too.
+	now = testNow.Add(8 * time.Hour)
+	if got := list(); got != "Water the plants!, Call the landlord about the heating!, Pay rent!, Buy milk" {
+		t.Errorf("at night: %s", got)
+	}
+
+	empty := build(t, "todo", Env{W: 64, H: 64, Hass: &house{}, Now: env.Now})
+	if StatusOf(empty) != Hidden {
+		t.Error("shown with nothing to do")
+	}
+	if _, err := Parse("todo", nil); err == nil {
+		t.Error("a to-do screen without a list")
 	}
 }
