@@ -1,6 +1,7 @@
 // Package transit plans public transport journeys in Berlin and
-// Brandenburg with the public VBB API (v6.vbb.transport.rest), and
-// remembers them so that apps can ask every frame.
+// Brandenburg with the public VBB API (v6.vbb.transport.rest), finds
+// departures from stops with Transitous (api.transitous.org), and
+// remembers both so that apps can ask every frame.
 package transit
 
 import (
@@ -21,8 +22,11 @@ import (
 	"github.com/gouthamve/interstate75/server/apps"
 )
 
-// Base is the API the server asks.
+// Base is the API the server asks for journeys.
 const Base = "https://v6.vbb.transport.rest"
+
+// userAgent names the server to the APIs, as Transitous asks.
+const userAgent = "i75d (+https://github.com/gouthamve/interstate75)"
 
 const (
 	// Journeys are looked up again a tenth of the time before they are
@@ -54,21 +58,23 @@ type trip struct {
 
 // Planner implements apps.Planner.
 type Planner struct {
-	base string
-	http *http.Client
-	now  func() time.Time
+	base  string // for journeys
+	stops string // for departures
+	http  *http.Client
+	now   func() time.Time
 
 	mu     sync.Mutex
 	places map[string]place
 	trips  map[string]*trip
+	boards map[string]*board
 }
 
-func New() *Planner { return newPlanner(Base, time.Now) }
+func New() *Planner { return newPlanner(Base, Transitous, time.Now) }
 
-func newPlanner(base string, now func() time.Time) *Planner {
+func newPlanner(base, stops string, now func() time.Time) *Planner {
 	return &Planner{
-		base: base, now: now, http: &http.Client{Timeout: 30 * time.Second},
-		places: map[string]place{}, trips: map[string]*trip{},
+		base: base, stops: stops, now: now, http: &http.Client{Timeout: 30 * time.Second},
+		places: map[string]place{}, trips: map[string]*trip{}, boards: map[string]*board{},
 	}
 }
 
@@ -162,10 +168,7 @@ func (pl place) add(query url.Values, end string) {
 // search puts first.
 func (p *Planner) locate(ctx context.Context, name string) (place, error) {
 	now := p.now()
-	p.mu.Lock()
-	known, ok := p.places[name]
-	p.mu.Unlock()
-	if ok && (known.err == nil && now.Sub(known.at) < placeLife || known.err != nil && now.Sub(known.at) < placeWait) {
+	if known, ok := p.remembered(name, now); ok {
 		return known, known.err
 	}
 
@@ -182,7 +185,7 @@ func (p *Planner) locate(ctx context.Context, name string) (place, error) {
 		} `json:"location"`
 	}
 	pl := place{at: now}
-	err := p.get(ctx, "/locations", url.Values{"query": {name}, "results": {"1"}}, &found)
+	err := p.get(ctx, p.base, "/locations", url.Values{"query": {name}, "results": {"1"}}, &found)
 	switch {
 	case err != nil:
 		return place{}, err // not remembered: the network may be back at once
@@ -199,13 +202,26 @@ func (p *Planner) locate(ctx context.Context, name string) (place, error) {
 	if pl.err == nil && pl.label != "" {
 		log.Printf("journeys: %q is taken to be %s", name, pl.label)
 	}
+	p.remember(name, pl)
+	return pl, pl.err
+}
+
+// remembered is the place a name was last found to be, if that is recent
+// enough to go on.
+func (p *Planner) remembered(key string, now time.Time) (place, bool) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	known, ok := p.places[key]
+	return known, ok && (known.err == nil && now.Sub(known.at) < placeLife || known.err != nil && now.Sub(known.at) < placeWait)
+}
+
+func (p *Planner) remember(key string, pl place) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if len(p.places) >= maxPlaces {
 		clear(p.places)
 	}
-	p.places[name] = pl
-	p.mu.Unlock()
-	return pl, pl.err
+	p.places[key] = pl
 }
 
 // The colours of lines the API gives none for, by kind of transport.
@@ -251,7 +267,7 @@ func (p *Planner) journeys(ctx context.Context, query url.Values) ([]apps.Journe
 			} `json:"legs"`
 		} `json:"journeys"`
 	}
-	if err := p.get(ctx, "/journeys", query, &reply); err != nil {
+	if err := p.get(ctx, p.base, "/journeys", query, &reply); err != nil {
 		return nil, err
 	}
 	var out []apps.Journey
@@ -294,11 +310,12 @@ journeys:
 	return out, nil
 }
 
-func (p *Planner) get(ctx context.Context, path string, query url.Values, into any) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", p.base+path+"?"+query.Encode(), nil)
+func (p *Planner) get(ctx context.Context, base, path string, query url.Values, into any) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", base+path+"?"+query.Encode(), nil)
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	res, err := p.http.Do(req)
 	if err != nil {
 		return err
@@ -311,9 +328,10 @@ func (p *Planner) get(ctx context.Context, path string, query url.Values, into a
 	if res.StatusCode != http.StatusOK {
 		var problem struct {
 			Message string `json:"message"`
+			Error   string `json:"error"`
 		}
 		json.Unmarshal(data, &problem)
-		return fmt.Errorf("%s: %s %s", path, res.Status, problem.Message)
+		return fmt.Errorf("%s: %s %s", path, res.Status, problem.Message+problem.Error)
 	}
 	return json.Unmarshal(data, into)
 }

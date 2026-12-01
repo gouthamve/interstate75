@@ -2,6 +2,7 @@ package apps
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,14 @@ type departuresSettings struct {
 	// "departures" attribute, as the Berlin transport integration
 	// (github.com/vas3k/home-assistant-berlin-transport) makes them.
 	Entity sensors `yaml:"entity"`
+	// Stop is, instead of sensors, a stop to ask Transitous about: its
+	// name, or its Transitous id.
+	Stop string `yaml:"stop"`
+	// Lines, with a stop, leaves out every other line. All if left out.
+	Lines []string `yaml:"lines"`
+	// Walk, with a stop, leaves out departures sooner than this, and
+	// colours the minutes of those it is nearly time to set off for.
+	Walk time.Duration `yaml:"walk"`
 	// Within leaves out departures further off than this. 1h if left out.
 	Within time.Duration `yaml:"within"`
 }
@@ -33,8 +42,26 @@ func (s *sensors) UnmarshalYAML(n *yaml.Node) error {
 }
 
 func (s departuresSettings) Check() error {
-	if len(s.Entity) == 0 {
-		return errors.New("entity is missing: give a departures sensor, or a list of them")
+	switch {
+	case len(s.Entity) > 0 && s.Stop != "":
+		return errors.New("give either entity or stop, not both")
+	case strings.TrimSpace(s.Stop) != "":
+		for _, l := range s.Lines {
+			if strings.TrimSpace(l) == "" {
+				return errors.New("lines has an empty name in it")
+			}
+		}
+		if s.Walk < 0 {
+			return errors.New("walk cannot be negative")
+		}
+		if s.Within < 0 {
+			return errors.New("within cannot be negative")
+		}
+		return nil
+	case len(s.Lines) > 0 || s.Walk != 0:
+		return errors.New("lines and walk go with stop: the sensors pick their own")
+	case len(s.Entity) == 0:
+		return errors.New("entity or stop is missing: give a departures sensor (or a list of them), or a stop")
 	}
 	for _, id := range s.Entity {
 		if id == "" {
@@ -52,7 +79,7 @@ func (s departuresSettings) Check() error {
 // nothing to show when nothing is leaving.
 type departures struct {
 	env    Env
-	ids    []string
+	s      departuresSettings
 	within time.Duration
 }
 
@@ -60,7 +87,7 @@ func newDepartures(env Env, s departuresSettings) App {
 	if s.Within == 0 {
 		s.Within = time.Hour
 	}
-	return &departures{env, s.Entity, s.Within}
+	return &departures{env, s, s.Within}
 }
 
 // departure is a line on a board: a tram or train and how long is left.
@@ -75,15 +102,75 @@ func minutesUntil(at, now time.Time) string {
 	return strconv.Itoa(int(at.Sub(now) / time.Minute))
 }
 
+type timed struct {
+	departure
+	at time.Time
+}
+
 // coming lists the departures that can still be caught, soonest first.
 func (d *departures) coming() []departure {
 	now := d.env.now()
-	type timed struct {
-		departure
-		at time.Time
-	}
 	var found []timed
-	for _, id := range d.ids {
+	if d.s.Stop != "" {
+		found = d.fromStop(now)
+	} else {
+		found = d.fromSensors(now)
+	}
+	sort.SliceStable(found, func(i, j int) bool { return found[i].at.Before(found[j].at) })
+	out := make([]departure, len(found))
+	for i, f := range found {
+		out[i] = f.departure
+	}
+	return out
+}
+
+// The colours of the minutes when there is a walk to the stop: time to
+// get ready to go, and time to go now.
+const (
+	soonGreen = 0x30D158
+	nowAmber  = 0xFFB000
+)
+
+// ink is the colour of a departure's minutes: white while there is time
+// to spare, green in the last minutes before setting off for it, amber
+// in the last minute.
+func (d *departures) ink(wait time.Duration) uint32 {
+	if d.s.Walk == 0 {
+		return 0xFFFFFF
+	}
+	switch spare := wait - d.s.Walk; {
+	case spare < time.Minute:
+		return nowAmber
+	case spare < 3*time.Minute:
+		return soonGreen
+	}
+	return 0xFFFFFF
+}
+
+// fromStop is what the journey planner says leaves the stop.
+func (d *departures) fromStop(now time.Time) []timed {
+	var found []timed
+	for _, dep := range d.env.planner().Departures(d.s.Stop, d.within) {
+		if wait := dep.At.Sub(now); wait < d.s.Walk || wait < 0 || wait > d.within {
+			continue
+		}
+		if len(d.s.Lines) > 0 && !slices.ContainsFunc(d.s.Lines, func(l string) bool {
+			return strings.EqualFold(strings.ReplaceAll(l, " ", ""), dep.Line)
+		}) {
+			continue
+		}
+		found = append(found, timed{departure{
+			line: dep.Line, direction: dep.Direction, badge: dep.Colour, text: dep.Text,
+			mins: minutesUntil(dep.At, now), ink: d.ink(dep.At.Sub(now)),
+		}, dep.At})
+	}
+	return found
+}
+
+// fromSensors is what the Home Assistant sensors say leaves their stops.
+func (d *departures) fromSensors(now time.Time) []timed {
+	var found []timed
+	for _, id := range d.s.Entity {
 		sensor, _ := d.env.Hass.Entity(id)
 		list, _ := sensor.Attrs["departures"].([]any)
 		for _, item := range list {
@@ -116,12 +203,7 @@ func (d *departures) coming() []departure {
 			found = append(found, timed{dep, at})
 		}
 	}
-	sort.SliceStable(found, func(i, j int) bool { return found[i].at.Before(found[j].at) })
-	out := make([]departure, len(found))
-	for i, f := range found {
-		out[i] = f.departure
-	}
-	return out
+	return found
 }
 
 func (d *departures) Status() Status {
@@ -142,7 +224,13 @@ func (d *departures) Step(_ float64, f *canvas.Frame) {
 		paragraph(f, 0, f.H, "NO DEPARTURES", canvas.RGB(110, 110, 110))
 		return
 	}
-	board(f, 0, coming)
+	top := 0
+	if f.H >= 2*canvas.SmallH+badgeH+2 { // room for the time above the rows
+		now := d.env.now().Format("15:04")
+		f.Small((f.W-canvas.SmallWidth(now, 1)+1)/2, 1, now, canvas.RGB(170, 170, 170), 1)
+		top = canvas.SmallH + 2
+	}
+	board(f, top, coming)
 }
 
 const badgeH = canvas.SmallH + 1

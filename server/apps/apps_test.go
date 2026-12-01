@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,8 +371,8 @@ func TestDepartures(t *testing.T) {
 	f := canvas.New(64, 64)
 	app.Step(0.05, f)
 	snapshot(t, "departures", f)
-	if f.Pix[12*64] != 0xD82020 || f.Pix[22*64] != 0x008D4F { // four rows, centred
-		t.Errorf("board: first rows start %06x and %06x", f.Pix[12*64], f.Pix[22*64])
+	if f.Pix[17*64] != 0xD82020 || f.Pix[27*64] != 0x008D4F { // four rows, centred under the time
+		t.Errorf("board: first rows start %06x and %06x", f.Pix[17*64], f.Pix[27*64])
 	}
 	for _, size := range [][2]int{{128, 64}, {64, 32}, {32, 32}} {
 		env.W, env.H = size[0], size[1]
@@ -453,6 +454,122 @@ func (timetable) Journeys(from, to string, by time.Time) []Journey {
 	return append(out, Journey{Leave: leave, Arrive: leave.Add(10 * time.Minute), Rides: []Ride{
 		{Line: "M4", Direction: "Hackescher Markt", Colour: 0xD82020, Text: 0xFFFFFF},
 	}})
+}
+
+// Departures from the timetable's stop: M10s both ways and an M5, with
+// one in the past that a cached answer may still hold.
+func (timetable) Departures(stop string, within time.Duration) []Departure {
+	if stop != "Warschauer Str" {
+		return nil
+	}
+	m10 := func(to string, in time.Duration) Departure {
+		return Departure{Line: "M10", Direction: to, At: testNow.Add(in), Colour: 0xD82020, Text: 0xFFFFFF}
+	}
+	return []Departure{
+		m10("Hauptbahnhof", -time.Minute),
+		m10("Hauptbahnhof", 2*time.Minute),
+		{Line: "M5", Direction: "Zingster Str.", At: testNow.Add(4 * time.Minute), Colour: 0xD82020, Text: 0xFFFFFF},
+		m10("S+U Warschauer Str. (Berlin)", 6*time.Minute),
+		m10("Hauptbahnhof", 12*time.Minute),
+		m10("Hauptbahnhof", 90*time.Minute),
+	}
+}
+
+func TestDeparturesFromAStop(t *testing.T) {
+	env := Env{W: 64, H: 64, Transit: timetable{}, Now: func() time.Time { return testNow }}
+	coming := func(settings string) string {
+		t.Helper()
+		make, err := Parse("departures", []byte(settings))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, dep := range make(env).(*departures).coming() {
+			got = append(got, dep.line+" "+dep.mins+" "+destination(dep.direction))
+		}
+		return strings.Join(got, ", ")
+	}
+	if got, want := coming("stop: Warschauer Str\nlines: [m 10]"), "M10 2 Hauptbahnhof, M10 6 Warschauer Str., M10 12 Hauptbahnhof"; got != want {
+		t.Errorf("M10s: %s, want %s", got, want)
+	}
+	if got, want := coming("stop: Warschauer Str\nwalk: 3m\nwithin: 10m"), "M5 4 Zingster Str., M10 6 Warschauer Str."; got != want {
+		t.Errorf("walk and within: %s, want %s", got, want)
+	}
+
+	// With a walk, the minutes turn green when it is nearly time to go and
+	// amber when it is time.
+	for _, c := range []struct {
+		walk time.Duration
+		want []uint32
+	}{
+		{0, []uint32{0xFFFFFF, 0xFFFFFF, 0xFFFFFF}},
+		{time.Minute, []uint32{soonGreen, 0xFFFFFF, 0xFFFFFF}}, // 1, 5 and 11 to spare
+		{90 * time.Second, []uint32{nowAmber, 0xFFFFFF, 0xFFFFFF}},
+		{4 * time.Minute, []uint32{soonGreen, 0xFFFFFF}}, // the 2 is too soon; 2 to spare for the 6
+		{5*time.Minute + 30*time.Second, []uint32{nowAmber, 0xFFFFFF}},
+	} {
+		make, err := Parse("departures", []byte(fmt.Sprintf("stop: Warschauer Str\nlines: [M10]\nwalk: %s", c.walk)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []uint32
+		for _, dep := range make(env).(*departures).coming() {
+			got = append(got, dep.ink)
+		}
+		if fmt.Sprintf("%06x", got) != fmt.Sprintf("%06x", c.want) {
+			t.Errorf("walk %s: minutes in %06x, want %06x", c.walk, got, c.want)
+		}
+	}
+
+	make, _ := Parse("departures", []byte("stop: Warschauer Str\nlines: [M10]"))
+	f := canvas.New(64, 64)
+	make(env).Step(0.05, f)
+	snapshot(t, "departures-stop", f)
+	if f.Pix[22*64] != 0xD82020 { // three rows, centred under the time
+		t.Errorf("board: first row starts %06x", f.Pix[22*64])
+	}
+	// The time is along the top: 14:50, in the middle.
+	clock := canvas.New(64, canvas.SmallH+1)
+	clock.Small((64-canvas.SmallWidth("14:50", 1)+1)/2, 1, "14:50", canvas.RGB(170, 170, 170), 1)
+	if !slices.Equal(f.Pix[:len(clock.Pix)], clock.Pix) {
+		t.Error("the time is not along the top")
+	}
+	// A 32 high panel has room for it and two rows; one too short for it
+	// has the rows alone.
+	short := canvas.New(64, 32)
+	make(Env{W: 64, H: 32, Transit: timetable{}, Now: env.Now}).Step(0.05, short)
+	if !slices.Equal(short.Pix[:len(clock.Pix)], clock.Pix) || short.Pix[11*64] != 0xD82020 || short.Pix[21*64] != 0xD82020 || lit(&canvas.Frame{W: 64, H: 1, Pix: short.Pix[31*64:]}) != 0 {
+		t.Error("64x32 board: not the time and two rows")
+	}
+	short = canvas.New(64, 24)
+	make(Env{W: 64, H: 24, Transit: timetable{}, Now: env.Now}).Step(0.05, short)
+	if short.Pix[2*64] != 0xD82020 { // two rows, centred
+		t.Errorf("64x24 board: first row starts %06x", short.Pix[2*64])
+	}
+	env.Overlay = true
+	f.Fill(0x0000FF)
+	make(env).Step(0.05, f)
+	for i, c := range f.Pix {
+		if i < (64-BannerH)*64 && c != 0x0000FF {
+			t.Fatal("the overlay drew above its strip")
+		}
+	}
+
+	if a := make(Env{W: 64, H: 64, Now: env.Now}); StatusOf(a) != Hidden {
+		t.Error("showing departures without a planner")
+	}
+	for _, bad := range []string{
+		"entity: sensor.stop\nstop: Warschauer Str",
+		"entity: sensor.stop\nlines: [M10]",
+		"entity: sensor.stop\nwalk: 2m",
+		"stop: Warschauer Str\nwalk: -2m",
+		"stop: Warschauer Str\nlines: ['']",
+		"stop: '  '",
+	} {
+		if _, err := Parse("departures", []byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
 }
 
 func TestJourney(t *testing.T) {

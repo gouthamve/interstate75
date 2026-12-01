@@ -164,19 +164,31 @@ type Journey struct {
 	Rides  []Ride // none when it is all on foot
 }
 
-// Planner finds public transport journeys. Like Sources it answers at
-// once with what it knows, which is nothing the first time it is asked.
+// Departure is a tram, train or bus leaving a stop.
+type Departure struct {
+	Line, Direction string
+	At              time.Time
+	Colour, Text    uint32 // the line's colours
+}
+
+// Planner finds public transport journeys and departures. Like Sources it
+// answers at once with what it knows, which is nothing the first time it
+// is asked.
 type Planner interface {
 	// Journeys lists ways from one place to another, soonest first: the
 	// last few that arrive by the given time, or once it is too late for
 	// those, the next few. Places are addresses or names of stops.
 	Journeys(from, to string, by time.Time) []Journey
+	// Departures lists what leaves a stop (a name or a stop id) in the
+	// coming while, soonest first, leaving out what is cancelled.
+	Departures(stop string, within time.Duration) []Departure
 }
 
 // NoPlanner is what apps get when there is no journey planner.
 type NoPlanner struct{}
 
 func (NoPlanner) Journeys(string, string, time.Time) []Journey { return nil }
+func (NoPlanner) Departures(string, time.Duration) []Departure { return nil }
 
 // Entry is one kind of app.
 type Entry struct {

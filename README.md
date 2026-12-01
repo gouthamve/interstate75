@@ -32,6 +32,7 @@ screens:
   family:  {app: pics, hold: 10s}
   playing: {app: nowplaying, entity: media_player.living_room}
   trams:   {app: departures, entity: sensor.my_stop_departures}
+  m10:     {app: departures, stop: "Paul-Heyse-Str.", lines: [M10], walk: 6m}
   trip:    {app: journey, calendar: calendar.personal, from: "Alexanderplatz 1, Berlin", urgent: overlay}
 
 rotations:
@@ -63,7 +64,7 @@ panels:
 | `gif` | An uploaded GIF or image | |
 | `pics` | Uploaded photos in turn | `hold` (time on each, default `5s`) |
 | `nowplaying` | Album art, title and artist while a media player is playing; nothing otherwise | `entity` (required), `text: false` to show the art alone |
-| `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (required: a departures sensor, or a list of them), `within` (how far ahead to look, default `1h`) |
+| `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (a departures sensor, or a list of them) or `stop` (a stop's name or Transitous id), one of them required; `within` (how far ahead to look, default `1h`); with `stop`, `lines` (only these, e.g. `[M10]`) and `walk` (the walk to the stop: leaves out departures sooner than this, and colours the minutes green when there are under 3 minutes to spare before setting off, amber when it is time to go) |
 | `journey` | How to get to the next calendar event that has a location by public transport: the line to take and the minutes left to set off, for the last connections that arrive in time. Nothing until it is nearly time; urgent from then until the event starts | `calendar` (required), `from` (required: the address or stop journeys start from), `before` (how long ahead of the last connection it appears, default `30m`), `early` (how long before the start to be there, default `5m`) |
 | `bench` | Noise, for measuring the link | |
 
@@ -89,6 +90,8 @@ So `trip` above never appears in a rotation, because it is only watched, and sta
 `journey` asks the public [VBB API](https://v6.vbb.transport.rest) for routes in Berlin and Brandenburg, so the `from` address and the locations of your coming events are sent there. Both are looked up as you would type them into the journey planner, which takes its best guess rather than refusing: the server log says what each was taken to be. Events without a location, and all-day ones, are ignored. The minutes count down to leaving `from`, the walk to the stop included.
 
 `departures` reads the sensors of the [Berlin transport integration](https://github.com/vas3k/home-assistant-berlin-transport), one for each stop; pick the lines and directions there. It counts the minutes itself, and leaves out departures that are cancelled or closer than the stop's walking time.
+
+With `stop` instead, `departures` needs no Home Assistant: it asks [Transitous](https://transitous.org) (`api.transitous.org`), which covers far more than Berlin, every two minutes while the screen is in use. A stop's name is looked up once and the server log says which stop it was taken to be; give the id from that line (like `de-VBB_de:11000:900120004`) to pin it down. Trips that end at the stop are left out. Transitous is a free community service for non-commercial use, built on [these sources](https://transitous.org/sources/).
 
 ### Home Assistant
 
@@ -212,7 +215,7 @@ for f in ~/Pictures/matrix/*; do curl --data-binary "@$f" http://<server>:8075/a
 | `server/director/` | What each panel shows from moment to moment |
 | `server/apps/` | The apps, plus GIF and photo storage |
 | `server/hass/` | The server's copy of Home Assistant's state, pictures and calendars |
-| `server/transit/` | Journeys from the VBB API, remembered between frames |
+| `server/transit/` | Journeys from the VBB API and departures from Transitous, remembered between frames |
 | `server/canvas/` | What apps draw on |
 | `server/web/` | Control page and API |
 | `hardware/` | Printable stands and panel connectors |

@@ -67,7 +67,7 @@ func TestJourneys(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	p := newPlanner(api.URL, func() time.Time { mu.Lock(); defer mu.Unlock(); return now })
+	p := newPlanner(api.URL, "", func() time.Time { mu.Lock(); defer mu.Unlock(); return now })
 	by := noon.Add(40 * time.Minute)
 
 	// Nothing is known at first; it arrives without being waited for.
