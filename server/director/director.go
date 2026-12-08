@@ -61,6 +61,7 @@ type Director struct {
 	target string
 	index  int
 	since  time.Time // when the current item's turn began
+	skip   bool      // end the current item's turn at the next frame
 	notice Notice
 }
 
@@ -71,6 +72,10 @@ func (d *Director) Reload(screen string) {
 	delete(d.live, screen)
 	delete(d.live, screen+"+")
 }
+
+// Skip moves a rotation on to its next screen with something to show,
+// as though the current one's turn were over.
+func (d *Director) Skip() { d.skip = true }
 
 // Notify shows a notice, replacing any other.
 func (d *Director) Notify(n Notice) { d.notice = n }
@@ -196,7 +201,7 @@ func (d *Director) Draw(in Input, f *canvas.Frame) Info {
 	}
 	current := -1
 	if len(items) > 0 {
-		over := len(items) > 1 && in.Now.Sub(d.since) >= items[d.index].For
+		over := len(items) > 1 && (d.skip || in.Now.Sub(d.since) >= items[d.index].For)
 		if !over && visible(d.index) {
 			current = d.index
 		} else {
@@ -210,6 +215,8 @@ func (d *Director) Draw(in Input, f *canvas.Frame) Info {
 			}
 		}
 	}
+
+	d.skip = false
 
 	// The picture: an urgent takeover, else the rotation's screen.
 	var base *config.Screen

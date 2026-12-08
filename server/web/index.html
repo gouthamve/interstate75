@@ -123,6 +123,8 @@
   main[data-empty] section:not(#panels) { display: none; }
   section[hidden] { display: none; }
   #showing { font-size: 13px; color: var(--muted); margin: 6px 0 0; text-align: center; }
+  .next { margin: 0; text-align: center; }
+  .next .text-button { padding-top: 4px; font-size: 13px; }
   .problem { border-color: #7a2c2c; color: #ff9a9a; font-size: 14px; overflow-wrap: anywhere; }
   .problem h2 { color: #ff9a9a; }
   .upload select { flex: none; max-width: 40%; }
@@ -153,6 +155,7 @@
     <p class="note" id="empty">No panels yet. A board appears here when it first connects; use + to add a preview panel that exists only on this page.</p>
     <canvas id="screen" width="64" height="64"></canvas>
     <p id="showing"></p>
+    <p class="next"><button type="button" class="text-button" id="next" hidden>Next screen</button></p>
     <p id="link"></p>
   </section>
 
@@ -267,7 +270,7 @@ function render() {
 
 function renderLink() {
   const d = devices.find((d) => d.id === current);
-  if (!d) { $("link").textContent = $("showing").textContent = ""; return; }
+  if (!d) { $("link").textContent = $("showing").textContent = ""; $("next").hidden = true; return; }
   const now = d.showing || {};
   const label = (name) => (shows.find((s) => s.name === name) || { label: name }).label;
   let text = now.screen ? "Showing " + label(now.screen) : "Showing nothing";
@@ -275,6 +278,9 @@ function renderLink() {
   if (now.why && now.why !== "nothing") text += " (" + (WHY[now.why] || now.why) + ")";
   if (now.over && now.over.length) text += " under " + now.over.map(label).join(", ");
   $("showing").textContent = text;
+  // Only a rotation has a next screen; switched off, there is nothing to move on from.
+  const target = shows.find((s) => s.name === now.target);
+  $("next").hidden = !target || !target.rotation || now.why === "off";
   const size = d.width + "×" + d.height + " · id " + d.id;
   if (d.virtual) $("link").textContent = size + " preview panel";
   else if (d.connected) $("link").textContent = size + " · board connected · " + d.fps.toFixed(1) + " fps · " + Math.round(d.kbps) + " kbit/s";
@@ -486,6 +492,14 @@ hex.addEventListener("input", () => {
 hex.addEventListener("blur", () => { hex.value = state.color; hex.classList.remove("invalid"); });
 brightness.addEventListener("input", () => change({ brightness: Number(brightness.value) }));
 $("power").addEventListener("click", () => change({ off: !state.off }));
+$("next").addEventListener("click", async () => {
+  if (!current) return;
+  try {
+    const res = await fetch(api("/next"), { method: "POST", signal: AbortSignal.timeout(4000) });
+    if (!res.ok) throw new Error(res.status);
+    setTimeout(loadDevices, 200); // show the new screen's name without waiting for the next poll
+  } catch { setStatus("Could not move on", "bad"); }
+});
 speed.addEventListener("input", () => change({ speed: Number(speed.value) }));
 
 for (const c of PRESETS) {

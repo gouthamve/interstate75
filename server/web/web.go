@@ -44,6 +44,10 @@ func Handler(m *device.Manager) http.Handler {
 	}))
 	mux.HandleFunc("POST /api/devices/{id}/state", s.device(s.update))
 	mux.HandleFunc("GET /api/devices/{id}/preview", s.device(preview))
+	mux.HandleFunc("POST /api/devices/{id}/next", s.device(func(w http.ResponseWriter, r *http.Request, d *device.Device) {
+		d.Skip()
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	mux.HandleFunc("POST /api/devices/{id}/notify", s.device(func(w http.ResponseWriter, r *http.Request, d *device.Device) {
 		s.notify(w, r, []*device.Device{d})
 	}))

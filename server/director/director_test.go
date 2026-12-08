@@ -126,6 +126,29 @@ func TestRotation(t *testing.T) {
 	w.after(time.Hour, "b", "pinned")
 }
 
+func TestSkip(t *testing.T) {
+	w := newWorld(t)
+	w.screen("a", 1, false)
+	w.screen("b", 2, true) // hidden
+	w.screen("c", 3, false)
+	w.cfg.Rotations["r"] = []config.Item{{Screen: "a", For: time.Minute}, {Screen: "b", For: time.Minute}, {Screen: "c", For: time.Minute}}
+	w.cfg.Panels["p"] = &config.Panel{Default: "r"}
+
+	w.after(0, "a", "default")
+	w.d.Skip()
+	w.after(time.Second, "c", "default")    // past b, which has nothing to show
+	w.after(59*time.Second, "c", "default") // with a whole turn of its own
+	w.d.Skip()
+	w.after(0, "a", "default")
+	w.after(time.Second, "a", "default") // once only
+
+	// A single screen has no next one.
+	w.pin = "c"
+	w.after(0, "c", "pinned")
+	w.d.Skip()
+	w.after(0, "c", "pinned")
+}
+
 func TestScheduleAndPin(t *testing.T) {
 	w := newWorld(t)
 	w.screen("day", 1, false)

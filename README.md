@@ -20,7 +20,7 @@ server (Go, always on)                         board (C++ firmware)
 make server     # or: make build && ./i75d -data /var/lib/i75 -firmware i75.bin
 ```
 
-Open `http://<server>:8075/`. The page lists every panel, shows a live preview of the selected one with what it is showing and why, and sets its display, colour, brightness and speed. `+` adds a preview panel of any size that exists only in the browser, for working on screens without hardware.
+Open `http://<server>:8075/`. The page lists every panel, shows a live preview of the selected one with what it is showing and why (with **Next screen** to move a rotation on), and sets its display, colour, brightness and speed. `+` adds a preview panel of any size that exists only in the browser, for working on screens without hardware.
 
 What there is to show is set in a config file, described next. Settings and uploads are kept in the `-data` directory (`data/` by default). Other flags: `-config`, `-http`, `-panels`, `-fps` (default 20, at most 60), `-firmware` and `-update=false` (see below). There is no authentication: anyone on the network can change the displays.
 
@@ -218,6 +218,7 @@ All under `http://<server>:8075`. `{id}` is a panel id from the list.
 | `DELETE /api/devices/{id}` | Forget a panel |
 | `GET /api/devices/{id}/state` | One panel, including what it is `showing` and why |
 | `POST /api/devices/{id}/state` | Change any of `pin` (a screen or rotation; `""` for Auto), `speed` (0.1-3), `brightness` (0-100), `color` (`#rrggbb`), `name` |
+| `POST /api/devices/{id}/next` | Move the panel's rotation on to its next screen with something to show (the **Next screen** button on the control page). An urgent screen that has taken the panel over stays |
 | `POST /api/devices/{id}/notify`, `POST /api/notify` | Show a message on one panel or all: `{"text": "Doorbell", "color": "#ffffff", "seconds": 10, "as": "takeover"}`. Only `text` is required; `as` may be `overlay` for a banner |
 | `GET /api/shows` | The rotations and screens in the config file, and what is wrong with the file or with Home Assistant, if anything |
 | `POST /api/screens/{screen}/gif` | Body is a GIF or image file for a `gif` screen |

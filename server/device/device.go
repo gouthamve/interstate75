@@ -106,6 +106,7 @@ const (
 	evKick   // close the connection so the board reconnects
 	evReload // a screen's files changed
 	evNotify
+	evSkip // on to the rotation's next screen
 )
 
 // Device renders one panel's picture and sends it to the panel when one is
@@ -222,6 +223,9 @@ func validColour(s string) bool {
 
 // Notify shows a message on the panel for a while.
 func (d *Device) Notify(n director.Notice) { d.send(event{kind: evNotify, notice: n}) }
+
+// Skip moves the panel's rotation on to its next screen.
+func (d *Device) Skip() { d.send(event{kind: evSkip}) }
 
 // greet records what a board reported when it connected, its panel size
 // above all.
@@ -381,6 +385,8 @@ func (d *Device) run() {
 				show.Reload(ev.screen)
 			case evNotify:
 				show.Notify(ev.notice)
+			case evSkip:
+				show.Skip()
 			case evAck:
 				if ev.conn == l.conn && l.inflight > 0 {
 					l.inflight--

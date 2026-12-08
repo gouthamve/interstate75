@@ -138,6 +138,10 @@ func TestAPI(t *testing.T) {
 		t.Errorf("after removing all: %v", pics.Pics)
 	}
 
+	// On to the rotation's next screen.
+	call(t, "POST", base+"/next", nil, 204, nil)
+	call(t, "POST", srv.URL+"/api/devices/nope/next", nil, 404, nil)
+
 	// A notice takes the panel over, then gives it back.
 	call(t, "POST", base+"/notify", []byte(`{"text":"Doorbell","seconds":1}`), 200, nil)
 	showing := func(why string) {
