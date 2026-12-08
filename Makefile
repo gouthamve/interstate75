@@ -1,4 +1,4 @@
-.PHONY: setup server build test
+.PHONY: setup server build test start stop restart status logs
 
 # Tools for talking to a board over USB (mpremote is only used to put a
 # board that still runs MicroPython into its bootloader).
@@ -10,6 +10,12 @@ setup:
 # Boards are kept on the firmware in firmware/build, if it has been built.
 server:
 	go run ./server/cmd/i75d -firmware firmware/build/i75.bin
+
+# Or run it in the background on a Mac (a launchd agent, so it also starts
+# at login until stopped): start, stop, restart (after changing the code),
+# status, and logs to follow data/i75d.log.
+start stop restart status logs:
+	@tools/service.sh $@
 
 # Build the server binary, e.g. `make build GOOS=linux GOARCH=arm64` for a Pi.
 build:
