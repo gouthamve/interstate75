@@ -5,3 +5,10 @@ __pycache__/
 /data/
 /i75d
 /firmware/build/
+# Local configs and credentials. The server's config, settings and log
+# live in data/ (above); these are other places they can be kept.
+/config.yaml
+.gcx.yaml
+*.token
+*-password
+.env
