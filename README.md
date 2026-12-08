@@ -72,6 +72,12 @@ panels:
 | `departures` | The next trams and trains from a stop, with the minutes until each leaves; nothing when none are due. As an overlay, each line's next times along the bottom | `entity` (a departures sensor, or a list of them) or `stop` (a stop's name or Transitous id), one of them required; `within` (how far ahead to look, default `1h`); with `stop`, `lines` (only these, e.g. `[M10]`) and `walk` (the walk to the stop: leaves out departures sooner than this, and colours the minutes green when there are under 3 minutes to spare before setting off, amber when it is time to go) |
 | `todo` | What is to be done today on a Home Assistant to-do list (such as a Todoist project, through the Todoist integration), as Todoist's Today shows it: overdue items first, marked red, then today's; items without a due date are left out. A page at a time when they do not all fit; nothing when nothing is due | `entity` (required: the list, e.g. `todo.home`), `color` |
 | `journey` | How to get to the next calendar event that has a location by public transport: the line to take and the minutes left to set off, for the last connections that arrive in time. Nothing until it is nearly time; urgent from then until the event starts | `calendar` (required), `from` (required: the address or stop journeys start from), `before` (how long ahead of the last connection it appears, default `30m`), `early` (how long before the start to be there, default `5m`) |
+| `alerts` | Firing Grafana alerts in some namespaces, grouped by alert name, the worst severity first and then the commonest, with how many and where. A page at a time; nothing when nothing fires. Urgent for 5 minutes after a new critical alert appears | `namespaces` (required: regular expressions matching the whole `namespace` label, e.g. `[checkout-.*]`), `severities` (only these, e.g. `[critical, warning]`), `datasource` (the uid of a Mimir or Loki datasource whose ruler's alerts to show, instead of Grafana-managed ones) |
+| `oncall` | Whether you are on call now on any of some OnCall schedules and until when, or else when your next shift starts and how long it is. Urgent for the 15 minutes before a shift starts | `schedules` (required: names, e.g. `[Checkout Primary]`), `user` (an email; whoever gcx is logged in as by default) |
+| `oncall-now` | Who is on call now on each of some schedules, and when they hand over; you are marked red | `schedules` (required), `user` |
+| `pages` | OnCall alert groups that are firing (red) or acknowledged (amber), newest first, with their age, alert count and team. Nothing when none; urgent while one is firing | `teams` (names, e.g. `[Team Checkout]`) or `mine: true`, one of them required; `when_on_call` (schedules: only urgent while `user` is on call on one of them), `user` |
+| `incidents` | Open IRM incidents, newest first, coloured by severity; nothing when none | `labels` (any of these, e.g. `[team:checkout]`), `severities` (e.g. `[Critical, Major]`), `drills: true` to include drills |
+| `slo` | How much error budget some SLOs have left, the least first, red when breaching | `slos` (required: regular expressions matched anywhere in the name, e.g. `["^Checkout"]`) |
 | `bench` | Noise, for measuring the link | |
 
 Screens without a `color` use the one picked on the control page. Uploads belong to a screen and are kept in `data/screens/<name>/`, so two `pics` screens are two albums.
@@ -98,6 +104,24 @@ So `trip` above never appears in a rotation, because it is only watched, and sta
 `departures` reads the sensors of the [Berlin transport integration](https://github.com/vas3k/home-assistant-berlin-transport), one for each stop; pick the lines and directions there. It counts the minutes itself, and leaves out departures that are cancelled or closer than the stop's walking time.
 
 With `stop` instead, `departures` needs no Home Assistant: it asks [Transitous](https://transitous.org) (`api.transitous.org`), which covers far more than Berlin, every two minutes while the screen is in use. A stop's name is looked up once and the server log says which stop it was taken to be; give the id from that line (like `de-VBB_de:11000:900120004`) to pin it down. Trips that end at the stop are left out. Transitous is a free community service for non-commercial use, built on [these sources](https://transitous.org/sources/).
+
+### Grafana
+
+The `alerts`, `oncall`, `oncall-now`, `pages`, `incidents` and `slo` screens get what they show from a Grafana stack by running the [gcx](https://github.com/grafana/gcx) CLI on the server's machine, with the login it already has (`gcx login`). Every one of them also takes `context` (the gcx context to use) and `color` (for its heading). An optional block says which gcx to run and the context for screens that name none; without it, it is the `gcx` in `PATH` (or in `/opt/homebrew/bin`, `~/.local/share/mise/shims` and the like, for a server started by launchd) in its current context:
+
+```yaml
+grafana: {context: work}   # and gcx: /path/to/gcx if need be
+
+screens:
+  alerts:    {app: alerts, namespaces: [checkout-.*, payments], severities: [critical, warning], urgent: overlay}
+  oncall:    {app: oncall, schedules: [Checkout Primary, Checkout Secondary], urgent: overlay}
+  oncallnow: {app: oncall-now, schedules: [Checkout Primary, Checkout Secondary]}
+  pages:     {app: pages, teams: [Team Checkout], when_on_call: [Checkout Primary]}
+  incidents: {app: incidents, labels: [team:checkout]}
+  budgets:   {app: slo, slos: ["^Checkout"]}
+```
+
+gcx runs only for screens in use, at most two at once: firing alerts every minute, pages every 30 seconds, incidents every 2 minutes, SLOs every 5 minutes and the next three weeks of each schedule's shifts every 10 minutes, so whether you are on call is worked out from times already known. Schedule and team names are looked up once an hour; a name that matches none is logged, with similar ones. When gcx fails the server log says why and the screens keep what they had.
 
 ### Home Assistant
 
@@ -181,7 +205,7 @@ The server never queues frames for a slow board. At most two are in flight; anyt
 
 Add a type in `server/apps/` with `Step(dt, frame)`, which draws the whole `canvas.Frame` (one `0x00RRGGBB` word per pixel, plus `Fill`, `Rect`, `Text`, `Small` for the 5x7 font and `canvas.Cover` for images), and a function that makes one from an `Env` and a settings struct. The struct's `yaml` fields are the app's settings in the config file; keys it does not have are reported as mistakes, and so is anything its optional `Check() error` method rejects. Add one line to `All` in `server/apps/apps.go`. `server/apps/clock.go` is a short example.
 
-An app that is not always worth showing also implements `Status()`, returning `Hidden`, `Normal` or `Urgent`; `server/apps/nowplaying.go` and `journey.go` do. It is called every frame whether or not the app is on the panel, so it must only look at what is already known: `Env.Hass` answers at once from the server's copy of Home Assistant's state. When `Env.Overlay` is set the app is being drawn over another screen and should add only its banner (`Banner` draws one).
+An app that is not always worth showing also implements `Status()`, returning `Hidden`, `Normal` or `Urgent`; `server/apps/nowplaying.go` and `journey.go` do. It is called every frame whether or not the app is on the panel, so it must only look at what is already known: `Env.Hass` answers at once from the server's copy of Home Assistant's state, and `Env.Transit` and `Env.Grafana` with what they last looked up. When `Env.Overlay` is set the app is being drawn over another screen and should add only its banner (`Banner` draws one).
 
 ## API
 

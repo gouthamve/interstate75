@@ -34,6 +34,11 @@ var required = map[string]string{
 	"departures": "entity: sensor.stop",
 	"journey":    "calendar: calendar.home\nfrom: Home Street 1",
 	"todo":       "entity: todo.home",
+	"alerts":     "namespaces: [checkout-.*]",
+	"oncall":     "schedules: [Primary, Secondary]",
+	"oncall-now": "schedules: [Primary, Secondary]",
+	"pages":      "mine: true",
+	"slo":        "slos: [Checkout]",
 }
 
 // build makes the named app with as few settings as it accepts, in a house
@@ -49,6 +54,9 @@ func build(t *testing.T, name string, env Env) App {
 	}
 	if env.Transit == nil {
 		env.Transit = timetable{}
+	}
+	if env.Grafana == nil {
+		env.Grafana = newStack()
 	}
 	if env.Now == nil {
 		env.Now = func() time.Time { return testNow }
@@ -706,13 +714,13 @@ func TestTodo(t *testing.T) {
 	small.Step(0.05, f)
 	snapshot(t, "todo-64x32", f)
 	page := slices.Clone(f.Pix)
-	small.Step(todoPage, f)
+	small.Step(listPage, f)
 	snapshot(t, "todo-64x32-next", f)
 	if slices.Equal(page, f.Pix) {
 		t.Error("the page did not turn")
 	}
 	f = canvas.New(64, 64)
-	app.Step(todoPage, f)
+	app.Step(listPage, f)
 	if !slices.Equal(first, f.Pix) {
 		t.Error("everything fits on 64x64, but the page turned")
 	}

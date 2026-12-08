@@ -19,6 +19,7 @@ type Input struct {
 	Config  *config.Config
 	Hass    apps.Sources // nil without Home Assistant
 	Transit apps.Planner // nil without a journey planner
+	Grafana apps.Grafana // nil without Grafana
 	Dir     string       // the data directory
 	Panel   string       // the panel's id
 	Pin     string       // screen or rotation chosen on the control page; "" follows the schedule
@@ -89,6 +90,7 @@ func (d *Director) instance(in Input, s *config.Screen, overlay bool) apps.App {
 		Accent:  &d.accent,
 		Hass:    d.hass,
 		Transit: in.Transit,
+		Grafana: in.Grafana,
 		Now:     func() time.Time { return d.now },
 	})
 	d.live[name] = &instance{app, s.Key}

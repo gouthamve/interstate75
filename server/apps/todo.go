@@ -36,10 +36,7 @@ type todo struct {
 
 func newTodo(env Env, s todoSettings) App { return &todo{env: env, s: s} }
 
-const (
-	overdueRed = 0xFF453A
-	todoPage   = 6.0 // seconds a page is shown for
-)
+const overdueRed = 0xFF453A
 
 type todoItem struct {
 	summary string
@@ -92,59 +89,16 @@ func (a *todo) Step(dt float64, f *canvas.Frame) {
 	}
 	f.Fill(0)
 	if len(items) == 0 {
-		paragraph(f, 0, f.H, "NOTHING DUE", canvas.RGB(110, 110, 110))
+		paragraph(f, 0, f.H, "NOTHING DUE", grey)
 		return
 	}
-
-	top := 0
-	if f.H >= 3*canvas.SmallH+4 { // room for a heading and an item
-		f.Small(1, 1, "TODAY", colour, 1)
-		count := strconv.Itoa(len(items))
-		f.Small(f.W-canvas.SmallWidth(count, 1), 1, count, canvas.RGB(110, 110, 110), 1)
-		f.Rect(0, canvas.SmallH+1, f.W, 1, canvas.RGB(50, 50, 50))
-		top = canvas.SmallH + 3
-	}
-
-	// Each item wrapped onto at most two lines beside its marker, as many
-	// to a page as fit.
-	const gap = 1
-	cols := max(1, (f.W-3)/canvas.SmallW)
-	type laid struct {
-		item  todoItem
-		lines []string
-	}
-	var pages [][]laid
-	y := f.H // so that the first item starts a page
-	for _, it := range items {
-		lines := wrap(it.summary, cols)
-		lines = lines[:min(len(lines), 2, max(1, (f.H-top)/canvas.SmallH))]
-		if h := len(lines)*canvas.SmallH - 1; y+h > f.H || len(pages) == 0 { // the font's last row is blank
-			pages, y = append(pages, nil), top
-		}
-		pages[len(pages)-1] = append(pages[len(pages)-1], laid{it, lines})
-		y += len(lines)*canvas.SmallH + gap
-	}
-	shown := int(a.elapsed/todoPage) % len(pages)
-	y = top
-	for _, l := range pages[shown] {
-		mark := colour
-		if l.item.overdue {
-			mark = overdueRed
-		}
-		f.Rect(0, y, 1, len(l.lines)*canvas.SmallH-1, mark)
-		for _, text := range l.lines {
-			f.Small(3, y, text, 0xFFFFFF, 1)
-			y += canvas.SmallH
-		}
-		y += gap
-	}
-	if len(pages) > 1 { // which page this is, as dots in the bottom corner
-		for i := range pages {
-			dot := canvas.RGB(60, 60, 60)
-			if i == shown {
-				dot = canvas.RGB(170, 170, 170)
-			}
-			f.Rect(f.W-2*(len(pages)-i), f.H-1, 1, 1, dot)
+	top := heading(f, "TODAY", strconv.Itoa(len(items)), colour, grey)
+	rows := make([]row, len(items))
+	for i, it := range items {
+		rows[i] = row{mark: colour, text: it.summary}
+		if it.overdue {
+			rows[i].mark = overdueRed
 		}
 	}
+	list(f, top, rows, a.elapsed)
 }

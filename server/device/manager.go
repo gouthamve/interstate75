@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gouthamve/interstate75/server/config"
+	"github.com/gouthamve/interstate75/server/grafana"
 	"github.com/gouthamve/interstate75/server/hass"
 	"github.com/gouthamve/interstate75/server/proto"
 	"github.com/gouthamve/interstate75/server/transit"
@@ -71,6 +72,8 @@ type Manager struct {
 	hass       *hass.Client
 	hassFor    config.HomeAssistant // what hass was connected with
 	transit    *transit.Planner
+	grafana    *grafana.Client
+	grafanaFor config.Grafana // what grafana was made with
 
 	mu      sync.Mutex
 	mqtt    string // why the broker cannot be used right now
@@ -167,7 +170,8 @@ func (m *Manager) loadConfig() {
 }
 
 // use makes cfg what the panels draw from, connecting to the Home
-// Assistant it names if that is not the one already connected.
+// Assistant it names if that is not the one already connected, and
+// starting afresh with Grafana if how to run gcx has changed.
 func (m *Manager) use(cfg *config.Config) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -188,7 +192,14 @@ func (m *Manager) use(cfg *config.Config) error {
 		}
 		m.hass, m.hassFor = client, want
 	}
-	live := &Live{Config: cfg, Transit: m.transit}
+	var grafanaWant config.Grafana
+	if cfg.Grafana != nil {
+		grafanaWant = *cfg.Grafana
+	}
+	if m.grafana == nil || grafanaWant != m.grafanaFor {
+		m.grafana, m.grafanaFor = grafana.New(grafanaWant.GCX, grafanaWant.Context), grafanaWant
+	}
+	live := &Live{Config: cfg, Transit: m.transit, Grafana: m.grafana}
 	if m.hass != nil {
 		live.Hass = m.hass
 	}

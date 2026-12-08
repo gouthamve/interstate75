@@ -75,6 +75,26 @@ func TestMQTT(t *testing.T) {
 	}
 }
 
+func TestGrafana(t *testing.T) {
+	c, err := Parse([]byte(`
+grafana: {gcx: /opt/homebrew/bin/gcx, context: work}
+screens:
+  alerts: {app: alerts, namespaces: [checkout-.*], context: dev, urgent: overlay}
+`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Grafana{GCX: "/opt/homebrew/bin/gcx", Context: "work"}); *c.Grafana != want {
+		t.Errorf("grafana %+v", *c.Grafana)
+	}
+	if s := c.Screens["alerts"]; s.App != "alerts" || s.Urgent != Overlay || s.New == nil {
+		t.Errorf("alerts %+v", s)
+	}
+	if _, err := Parse([]byte("grafana: {token: x}"), ""); err == nil {
+		t.Error("an unknown grafana setting was accepted")
+	}
+}
+
 func TestSchedule(t *testing.T) {
 	c, err := Parse([]byte(sample), "")
 	if err != nil {

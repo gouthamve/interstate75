@@ -56,6 +56,7 @@ type Env struct {
 	Accent  *uint32 // the colour picked for the panel on the control page
 	Hass    Sources
 	Transit Planner          // nil means there is none
+	Grafana Grafana          // nil means there is none
 	Now     func() time.Time // nil means time.Now
 }
 
@@ -64,6 +65,13 @@ func (e Env) planner() Planner {
 		return e.Transit
 	}
 	return NoPlanner{}
+}
+
+func (e Env) grafana() Grafana {
+	if e.Grafana != nil {
+		return e.Grafana
+	}
+	return NoGrafana{}
 }
 
 func (e Env) now() time.Time {
@@ -200,6 +208,76 @@ type NoPlanner struct{}
 func (NoPlanner) Journeys(string, string, time.Time) []Journey { return nil }
 func (NoPlanner) Departures(string, time.Duration) []Departure { return nil }
 
+// Alert is a firing alert instance.
+type Alert struct {
+	Name, Namespace, Cluster, Severity string
+	Since                              time.Time // when it became active
+}
+
+// Shift is someone's turn on an on-call schedule.
+type Shift struct {
+	Schedule   string // the schedule's name, as the screen gave it
+	Who        string // their email
+	Start, End time.Time
+}
+
+// Page is an OnCall alert group that is firing or acknowledged.
+type Page struct {
+	Title, Team, Severity string
+	State                 string // firing, acknowledged or silenced
+	Alerts                int
+	Since                 time.Time
+}
+
+// Incident is an open IRM incident.
+type Incident struct {
+	Title, Severity string
+	Labels          []string
+	Drill           bool
+	Since           time.Time
+}
+
+// SLO is the state of a service level objective's error budget.
+type SLO struct {
+	Name, Status string  // Status is OK, BREACHING, NODATA and so on
+	Budget       float64 // the share of the error budget left: 1 is all of it, below 0 is overspent
+	NoData       bool    // nothing is known of the budget
+	SLI          float64
+	Objective    float64
+}
+
+// Grafana is a Grafana stack, as the gcx CLI sees it. Like Sources it
+// answers at once with what is known. Every method takes a gcx context;
+// "" is the default one. Slices are nil until there has been an answer,
+// and empty, not nil, when the answer is that there is nothing.
+type Grafana interface {
+	// Alerts lists the firing alert instances of Grafana-managed rules, or
+	// of the rules of a datasource when its uid is given.
+	Alerts(context, datasource string) []Alert
+	// Me is the email gcx is logged in as, or "" until it is known.
+	Me(context string) string
+	// Shifts lists a schedule's shifts from today on for three weeks,
+	// soonest first. A name that is not a schedule's has none.
+	Shifts(context, schedule string) []Shift
+	// Pages lists the alert groups of the named OnCall teams, or the ones
+	// for the person logged in, most recent first.
+	Pages(context string, teams []string, mine bool) []Page
+	// Incidents lists the open incidents, most recent first.
+	Incidents(context string) []Incident
+	// SLOs lists every SLO with its error budget.
+	SLOs(context string) []SLO
+}
+
+// NoGrafana is what apps get without a Grafana client: nothing is ever known.
+type NoGrafana struct{}
+
+func (NoGrafana) Alerts(string, string) []Alert       { return nil }
+func (NoGrafana) Me(string) string                    { return "" }
+func (NoGrafana) Shifts(string, string) []Shift       { return nil }
+func (NoGrafana) Pages(string, []string, bool) []Page { return nil }
+func (NoGrafana) Incidents(string) []Incident         { return nil }
+func (NoGrafana) SLOs(string) []SLO                   { return nil }
+
 // Entry is one kind of app.
 type Entry struct {
 	Name  string
@@ -260,6 +338,12 @@ var All = []Entry{
 	entry("departures", "Departures", newDepartures),
 	entry("journey", "Journey", newJourney),
 	entry("todo", "To-do", newTodo),
+	entry("alerts", "Alerts", newAlerts),
+	entry("oncall", "On call", newOncall),
+	entry("oncall-now", "Who's on call", newOncallNow),
+	entry("pages", "Pages", newPages),
+	entry("incidents", "Incidents", newIncidents),
+	entry("slo", "SLOs", newSLO),
 	entry("bench", "Benchmark", func(Env, none) App { return bench{} }),
 	entry("off", "Off", func(Env, none) App { return off{} }),
 }

@@ -32,6 +32,7 @@ const (
 type Config struct {
 	HomeAssistant *HomeAssistant      `yaml:"homeassistant"`
 	MQTT          *MQTT               `yaml:"mqtt"`
+	Grafana       *Grafana            `yaml:"grafana"`
 	Screens       map[string]*Screen  `yaml:"screens"`
 	Rotations     map[string][]Item   `yaml:"rotations"`
 	Panels        map[string]*Panel   `yaml:"panels"`
@@ -52,6 +53,13 @@ type MQTT struct {
 	PasswordFile string `yaml:"password_file"` // relative to the config file
 	// Discovery is the topic Home Assistant looks for devices under.
 	Discovery string `yaml:"discovery_prefix"`
+}
+
+// Grafana is how the Grafana screens run the gcx CLI. Without it they run
+// the gcx found in PATH, in its current context.
+type Grafana struct {
+	GCX     string `yaml:"gcx"`     // the gcx binary, if not the one in PATH
+	Context string `yaml:"context"` // gcx's context for screens that name none
 }
 
 // Screen is an app with its settings.
