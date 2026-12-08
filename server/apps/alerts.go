@@ -81,14 +81,20 @@ type alertsSettings struct {
 	Namespaces []string `yaml:"namespaces"`
 	// Severities leaves out alerts with other severity labels, if given.
 	Severities []string `yaml:"severities"`
+	// Filter picks alerts by any of their labels, in Prometheus' way of
+	// writing it, like {cluster!="eu-1", team=~"checkout|payments"}.
+	Filter string `yaml:"filter"`
 	// Datasource is the uid of a Mimir or Loki datasource whose ruler's
 	// alerts to show, instead of Grafana-managed ones.
 	Datasource string `yaml:"datasource"`
 }
 
 func (s alertsSettings) Check() error {
-	if len(s.Namespaces) == 0 {
-		return errors.New("namespaces is missing: give the namespaces to show alerts for, like [checkout-.*]")
+	if len(s.Namespaces) == 0 && s.Filter == "" {
+		return errors.New("namespaces is missing: give the namespaces to show alerts for, like [checkout-.*], or a filter")
+	}
+	if _, err := parseSelector(s.Filter); err != nil {
+		return fmt.Errorf("filter: %v", err)
 	}
 	_, err := patterns("namespaces", s.Namespaces, false)
 	return err
@@ -104,6 +110,7 @@ type alerts struct {
 	env        Env
 	s          alertsSettings
 	namespaces []*regexp.Regexp
+	filter     selector
 	elapsed    float64
 	summary    derived[Alert, *alertSummary]
 	seen       map[string]time.Time // when each critical alert was first seen; zero for those firing from the start
@@ -127,7 +134,8 @@ type alertSummary struct {
 
 func newAlerts(env Env, s alertsSettings) App {
 	ns, _ := patterns("namespaces", s.Namespaces, false) // checked already
-	return &alerts{env: env, s: s, namespaces: ns, seen: map[string]time.Time{}}
+	filter, _ := parseSelector(s.Filter)
+	return &alerts{env: env, s: s, namespaces: ns, filter: filter, seen: map[string]time.Time{}}
 }
 
 // severityRank puts severities in order, worst first.
@@ -156,7 +164,7 @@ func (a *alerts) summarise(all []Alert) *alertSummary {
 	byName := map[string]*alertGroup{}
 	seen := map[string]time.Time{}
 	for _, al := range all {
-		if !matchesAny(a.namespaces, al.Namespace) || !oneOf(a.s.Severities, al.Severity) {
+		if len(a.namespaces) > 0 && !matchesAny(a.namespaces, al.Namespace) || !oneOf(a.s.Severities, al.Severity) || !a.filter.matches(al.Labels) {
 			continue
 		}
 		rank := severityRank(al.Severity)

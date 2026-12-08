@@ -211,7 +211,8 @@ func (NoPlanner) Departures(string, time.Duration) []Departure { return nil }
 // Alert is a firing alert instance.
 type Alert struct {
 	Name, Namespace, Cluster, Severity string
-	Since                              time.Time // when it became active
+	Since                              time.Time         // when it became active
+	Labels                             map[string]string // all of them, those above included
 }
 
 // Shift is someone's turn on an on-call schedule.

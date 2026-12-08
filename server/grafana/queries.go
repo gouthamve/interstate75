@@ -27,8 +27,8 @@ const (
 func key(parts ...string) string { return strings.Join(parts, "\x00") }
 
 // alertFields is what is kept of each alert instance. Picking it out in
-// gcx keeps the output small: there can be thousands firing.
-const alertFields = `[.[] | {name: .labels.alertname, namespace: .labels.namespace, cluster: .labels.cluster, severity: .labels.severity, since: .activeAt}]`
+// gcx keeps the output smaller: there can be thousands firing.
+const alertFields = `[.[] | {labels, since: .activeAt}]`
 
 func (c *Client) Alerts(setting, datasource string) []apps.Alert {
 	gctx := c.contextFor(setting)
@@ -38,18 +38,16 @@ func (c *Client) Alerts(setting, datasource string) []apps.Alert {
 			args = append(args, "--datasource", datasource)
 		}
 		var found []struct {
-			Name      string    `json:"name"`
-			Namespace string    `json:"namespace"`
-			Cluster   string    `json:"cluster"`
-			Severity  string    `json:"severity"`
-			Since     time.Time `json:"since"`
+			Labels map[string]string `json:"labels"`
+			Since  time.Time         `json:"since"`
 		}
 		if err := c.gcxJSON(ctx, gctx, &found, args...); err != nil {
 			return nil, err
 		}
 		out := make([]apps.Alert, 0, len(found))
 		for _, a := range found {
-			out = append(out, apps.Alert{Name: a.Name, Namespace: a.Namespace, Cluster: a.Cluster, Severity: strings.ToLower(a.Severity), Since: a.Since})
+			l := a.Labels
+			out = append(out, apps.Alert{Name: l["alertname"], Namespace: l["namespace"], Cluster: l["cluster"], Severity: strings.ToLower(l["severity"]), Since: a.Since, Labels: l})
 		}
 		return out, nil
 	})

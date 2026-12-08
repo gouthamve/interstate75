@@ -136,6 +136,31 @@ func TestAlerts(t *testing.T) {
 		t.Errorf("severities: %d alerts in %d groups", sum.total, len(sum.groups))
 	}
 
+	// A filter on any label: here, leaving out a cluster.
+	labelled := &stack{alerts: []Alert{
+		{Name: "A", Namespace: "checkout-1", Severity: "critical", Labels: map[string]string{"alertname": "A", "namespace": "checkout-1", "cluster": "broken"}},
+		{Name: "B", Namespace: "checkout-1", Severity: "critical", Labels: map[string]string{"alertname": "B", "namespace": "checkout-1", "cluster": "eu-1"}},
+		{Name: "C", Namespace: "search-1", Severity: "critical", Labels: map[string]string{"alertname": "C", "namespace": "search-1", "cluster": "eu-1"}},
+	}}
+	for config, want := range map[string]string{
+		"namespaces: [checkout-.*]\nfilter: '{cluster!=\"broken\"}'": "B",
+		"filter: '{cluster=~\"eu-.*\"}'":                             "B C",
+		"filter: 'namespace=\"search-1\", alertname!~\"A|B\"'":       "C",
+	} {
+		newApp, err := Parse("alerts", []byte(config))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, g := range newApp(grafanaEnv(labelled, &now)).(*alerts).current().groups {
+			names = append(names, g.name)
+		}
+		slices.Sort(names)
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("%s: %s, want %s", config, got, want)
+		}
+	}
+
 	quiet := build(t, "alerts", grafanaEnv(&stack{alerts: []Alert{}}, &now))
 	if StatusOf(quiet) != Hidden {
 		t.Error("shown with nothing firing")
@@ -145,7 +170,7 @@ func TestAlerts(t *testing.T) {
 	if StatusOf(unknown) != Hidden || lit(f) == 0 {
 		t.Error("before Grafana answers: hidden, and saying so when pinned")
 	}
-	for _, bad := range []string{"", "namespaces: [\"(\"]"} {
+	for _, bad := range []string{"", "namespaces: [\"(\"]", "filter: '{cluster=\"a\"'", "filter: 'cluster=a'", "filter: '{cluster=~\"(\"}'"} {
 		if _, err := Parse("alerts", []byte(bad)); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}

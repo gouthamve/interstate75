@@ -3,6 +3,7 @@ package grafana
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -52,8 +53,8 @@ func newFake(defaultContext string) (*Client, *fakeGcx, *time.Time) {
 	now := testNow
 	g := &fakeGcx{answers: map[string]string{
 		"alert instances list": `[
-			{"name": "CheckoutPodsUnhealthy", "namespace": "checkout-1", "cluster": "eu-1", "severity": "Critical", "since": "2026-12-08T13:00:00Z"},
-			{"name": "Watchdog", "namespace": null, "cluster": null, "severity": null, "since": null}
+			{"labels": {"alertname": "CheckoutPodsUnhealthy", "namespace": "checkout-1", "cluster": "eu-1", "severity": "Critical", "pod": "p-1"}, "since": "2026-12-08T13:00:00Z"},
+			{"labels": {"alertname": "Watchdog"}, "since": null}
 		]`,
 		"irm oncall users current": `{"pk": "U1", "email": "me@example.com", "username": "me@example.com"}`,
 		"irm oncall schedules list": `[
@@ -103,10 +104,11 @@ func TestAlerts(t *testing.T) {
 	}
 	got := eventually(t, func() []apps.Alert { return c.Alerts("", "") }, notNil)
 	want := []apps.Alert{
-		{Name: "CheckoutPodsUnhealthy", Namespace: "checkout-1", Cluster: "eu-1", Severity: "critical", Since: time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC)},
-		{Name: "Watchdog"},
+		{Name: "CheckoutPodsUnhealthy", Namespace: "checkout-1", Cluster: "eu-1", Severity: "critical", Since: time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC),
+			Labels: map[string]string{"alertname": "CheckoutPodsUnhealthy", "namespace": "checkout-1", "cluster": "eu-1", "severity": "Critical", "pod": "p-1"}},
+		{Name: "Watchdog", Labels: map[string]string{"alertname": "Watchdog"}},
 	}
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("alerts %+v", got)
 	}
 	runs := g.runs()
