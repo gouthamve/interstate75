@@ -27,7 +27,8 @@ func (s todoSettings) Check() error {
 // todo shows what is to be done today on a to-do list, as Todoist's Today
 // does: what is overdue first, marked in red, then what is due today. Items
 // without a due date are left out, and it has nothing to show when nothing
-// is due. When they do not all fit it shows them a page at a time.
+// is due. When they do not all fit it shows them a page at a time. A small
+// clock heads the list.
 type todo struct {
 	env     Env
 	s       todoSettings
@@ -92,7 +93,13 @@ func (a *todo) Step(dt float64, f *canvas.Frame) {
 		paragraph(f, 0, f.H, "NOTHING DUE", grey)
 		return
 	}
-	top := heading(f, "TODAY", strconv.Itoa(len(items)), colour, grey)
+	// A small clock where the title would be, its colon blinking.
+	now := a.env.now()
+	clock := now.Format("15:04")
+	if now.Second()%2 == 1 {
+		clock = now.Format("15 04")
+	}
+	top := heading(f, clock, strconv.Itoa(len(items)), colour, grey)
 	rows := make([]row, len(items))
 	for i, it := range items {
 		rows[i] = row{mark: colour, text: it.summary}

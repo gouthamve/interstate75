@@ -2,6 +2,8 @@ package apps
 
 import (
 	"fmt"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/gouthamve/interstate75/server/canvas"
@@ -45,8 +47,13 @@ func heading(f *canvas.Frame, title, right string, colour, rightColour uint32) i
 	return canvas.SmallH + 3
 }
 
+// scrollPause is how long a page holds still before its long rows scroll.
+const scrollPause = 1.0
+
 // list draws rows from top down, as many to a page as fit, turning the
-// page every listPage seconds of elapsed.
+// page every listPage seconds of elapsed. A row too long for its lines
+// scrolls the rest of its text along its last line, and its page stays up
+// until the text has gone round once.
 func list(f *canvas.Frame, top int, rows []row, elapsed float64) {
 	if len(rows) == 0 {
 		return
@@ -55,9 +62,10 @@ func list(f *canvas.Frame, top int, rows []row, elapsed float64) {
 	cols := max(1, (f.W-3)/canvas.SmallW)
 	room := max(1, (f.H-top)/canvas.SmallH) // lines that fit below top
 	type laid struct {
-		row   row
-		lines []string
-		extra bool // the detail or gauge is drawn
+		row    row
+		lines  []string
+		extra  bool   // the detail or gauge is drawn
+		scroll string // scrolled along the last line, when the text does not fit
 	}
 	var pages [][]laid
 	y := f.H // so that the first row starts a page
@@ -66,7 +74,12 @@ func list(f *canvas.Frame, top int, rows []row, elapsed float64) {
 		if len(lines) == 0 {
 			lines = []string{""}
 		}
-		lines = lines[:min(len(lines), 2, room)]
+		keep := min(len(lines), 2, room)
+		scroll := ""
+		if len(lines) > keep {
+			scroll = rest(r.text, lines, keep-1)
+		}
+		lines = lines[:keep]
 		extra := (r.detail != "" || r.gauge != nil) && len(lines) < room
 		n := len(lines)
 		if extra {
@@ -75,25 +88,55 @@ func list(f *canvas.Frame, top int, rows []row, elapsed float64) {
 		if h := n*canvas.SmallH - 1; y+h > f.H || len(pages) == 0 { // the font's last row is blank
 			pages, y = append(pages, nil), top
 		}
-		pages[len(pages)-1] = append(pages[len(pages)-1], laid{r, lines, extra})
+		pages[len(pages)-1] = append(pages[len(pages)-1], laid{r, lines, extra, scroll})
 		y += n*canvas.SmallH + gap
 	}
-	shown := int(elapsed/listPage) % len(pages)
+	loop := func(s string) int { return canvas.SmallWidth(s, 1) + scrollGap*canvas.SmallW }
+
+	// Which page is up, and for how long it has been.
+	shown, since := 0, elapsed
+	if len(pages) > 1 {
+		durations := make([]float64, len(pages))
+		total := 0.0
+		for i, page := range pages {
+			durations[i] = listPage
+			for _, l := range page {
+				if l.scroll != "" {
+					durations[i] = max(durations[i], scrollPause+float64(loop(l.scroll))/scrollSpeed)
+				}
+			}
+			total += durations[i]
+		}
+		since = math.Mod(elapsed, total)
+		for shown < len(pages)-1 && since >= durations[shown] {
+			since -= durations[shown]
+			shown++
+		}
+	}
+	offset := int(max(0, since-scrollPause) * scrollSpeed)
+
 	y = top
 	for _, l := range pages[shown] {
 		n := len(l.lines)
 		if l.extra {
 			n++
 		}
-		f.Rect(0, y, 1, n*canvas.SmallH-1, l.row.mark)
 		colour := l.row.colour
 		if colour == 0 {
 			colour = 0xFFFFFF
 		}
-		for _, text := range l.lines {
-			f.Small(3, y, text, colour, 1)
+		for i, text := range l.lines {
+			if i == len(l.lines)-1 && l.scroll != "" {
+				x := 3 - offset%loop(l.scroll)
+				f.Small(x, y, l.scroll, colour, 1)
+				f.Small(x+loop(l.scroll), y, l.scroll, colour, 1)
+				f.Rect(0, y, 3, canvas.SmallH, 0) // keep clear of the mark
+			} else {
+				f.Small(3, y, text, colour, 1)
+			}
 			y += canvas.SmallH
 		}
+		f.Rect(0, y-len(l.lines)*canvas.SmallH, 1, n*canvas.SmallH-1, l.row.mark)
 		if l.extra {
 			if g := l.row.gauge; g != nil {
 				drawGauge(f, 3, y, f.W-3, *g)
@@ -113,6 +156,19 @@ func list(f *canvas.Frame, top int, rows []row, elapsed float64) {
 			f.Rect(f.W-2*(len(pages)-i), f.H-1, 1, 1, dot)
 		}
 	}
+}
+
+// rest is what of s is left after the first n of its wrapped lines.
+func rest(s string, lines []string, n int) string {
+	words := strings.Fields(s)
+	used := 0
+	for _, l := range lines[:n] {
+		used += len(strings.Fields(l))
+	}
+	if used <= len(words) && strings.Join(words[:used], " ") == strings.Join(lines[:n], " ") {
+		return strings.Join(words[used:], " ")
+	}
+	return strings.Join(lines[n:], " ") // a word was split across lines
 }
 
 func drawGauge(f *canvas.Frame, x, y, w int, g gauge) {

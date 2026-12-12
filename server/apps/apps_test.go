@@ -721,9 +721,39 @@ func TestTodo(t *testing.T) {
 	}
 	f = canvas.New(64, 64)
 	app.Step(listPage, f)
-	if !slices.Equal(first, f.Pix) {
-		t.Error("everything fits on 64x64, but the page turned")
+	if f.Pix[64*64-2] != 0 {
+		t.Error("everything fits on 64x64, but there are page dots")
 	}
+
+	// The landlord does not fit on two lines: the second scrolls, and the
+	// first and the mark stay put.
+	const top, landlord = canvas.SmallH + 3, canvas.SmallH + 3 + 2*canvas.SmallH + 1
+	lines := func(f *canvas.Frame, from, n int) []uint32 {
+		return slices.Clone(f.Pix[from*64 : (from+n*canvas.SmallH)*64])
+	}
+	if !slices.Equal(lines(f, top, 3), first[top*64:(top+3*canvas.SmallH)*64]) {
+		t.Error("the rows above the scrolling line moved")
+	}
+	before := lines(f, landlord+canvas.SmallH, 1)
+	app.Step(1, f)
+	after := lines(f, landlord+canvas.SmallH, 1)
+	if slices.Equal(before, after) {
+		t.Error("the long item did not scroll")
+	}
+	for y := range canvas.SmallH - 1 {
+		if after[y*64] != overdueRed || after[y*64+1] != 0 || after[y*64+2] != 0 {
+			t.Fatal("the scrolling text ran over the mark")
+		}
+	}
+
+	// The clock in the heading keeps the time.
+	heading := lines(f, 0, 1)
+	now = now.Add(time.Minute)
+	app.Step(0, f)
+	if slices.Equal(heading, lines(f, 0, 1)) {
+		t.Error("the clock did not move on")
+	}
+	now = testNow
 
 	// Late at night the rent is overdue too.
 	now = testNow.Add(8 * time.Hour)
